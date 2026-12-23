@@ -59,6 +59,13 @@ void coop_session_set(const coop_session_t *session) {
     g_session = *session;
     g_session.valid = true;
     setenv("COOP_GPU_HEVC", session->gpu_hevc ? "1" : "0", 1);
+    if (coop_app_is_pane(session->secondary_app)) {
+        unsetenv(COOP_APP_CHECK_ENV);
+    } else {
+        char check[16];
+        snprintf(check, sizeof(check), "%u", (unsigned) coop_app_name_check(session->secondary_app));
+        setenv(COOP_APP_CHECK_ENV, check, 1);
+    }
     /* Publish the orientation the same moment the codec is published, so the secondary --
      * a fresh process that reloads moonlight.ini -- runs the dialog's choice and not the
      * saved one. See coop_orientation_resolved(). */
@@ -83,6 +90,7 @@ void coop_session_clear(void) {
     unsetenv(COOP_HDR_ENV);
     unsetenv(COOP_ORIENTATION_ENV);
     unsetenv("COOP_GPU_HEVC");
+    unsetenv(COOP_APP_CHECK_ENV);
     unsetenv("COOP_PIN_AUTOENTRY");
     unsetenv("COOP_PIN_WOKEN");
 }

@@ -41,7 +41,7 @@ inline std::string dumpPath() {
 }
 #define CL_FUNCTIONS(X) \
  X(clGetPlatformIDs) X(clGetPlatformInfo) X(clGetDeviceIDs) X(clGetDeviceInfo) \
- X(clCreateContext) X(clCreateCommandQueue) X(clCreateProgramWithSource) X(clBuildProgram) \
+ X(clCreateContext) X(clCreateCommandQueue) X(clCreateProgramWithSource) X(clCreateProgramWithBinary) X(clBuildProgram) \
  X(clGetProgramBuildInfo) X(clGetProgramInfo) X(clGetKernelWorkGroupInfo) X(clCreateKernel) X(clCreateBuffer) X(clSetKernelArg) \
  X(clEnqueueNDRangeKernel) X(clEnqueueCopyBuffer) X(clEnqueueReadBuffer) X(clEnqueueWriteBuffer) X(clFinish) \
  X(clEnqueueFillBuffer) \

@@ -456,8 +456,26 @@ static void coop_first_picture_cb(lv_timer_t *timer) {
         slow_prompt_close(controller, true);
     }
     controller->coop_wait_ms += COOP_FIRST_PICTURE_POLL_MS;
-    const bool started = coop_composite_started();
-    if (!started && controller->coop_wait_ms < COOP_FIRST_PICTURE_TIMEOUT_MS) {
+    const bool incompatible = coop_pictures_incompatible();
+    const bool started = coop_composite_started() && !incompatible;
+    if (!started && !incompatible && controller->coop_wait_ms < COOP_FIRST_PICTURE_TIMEOUT_MS) {
+        return;
+    }
+    if (!started && controller->global->session != NULL) {
+        /* CO-OP NEVER DEGRADES INTO ONE PANE. Both PCs are streaming but no joined picture came. This used to take
+         * the loading dialog away and leave one PC on the screen with no explanation (user report 2026-12-23). */
+        commons_log_error("Streaming", "Co-op ended after %u ms: %s", controller->coop_wait_ms,
+                          incompatible ? "the two PCs' encoders do not match" : "no joined picture");
+        streaming_error(controller->global->session, 0, "%s", incompatible
+                        ? locstr("Could not start co-op: the graphics cards in these two PCs encode video differently, "
+                                 "so the two halves cannot be joined. Set Settings > Co-op > Encoder to Automatic and "
+                                 "install the latest Umbra on both PCs.")
+                        : locstr("Could not start co-op: both PCs connected, but their pictures could not be joined. "
+                                 "Install the latest Umbra on both PCs and try again. If it happens again, use "
+                                 "Settings > About > Share logs."));
+        controller->coop_wait_timer = NULL;
+        lv_timer_del(timer);
+        session_interrupt(controller->global->session, false, STREAMING_INTERRUPT_ERROR);
         return;
     }
     commons_log_info("Streaming", "Co-op loading dialog released after %u ms (%s)",

@@ -142,6 +142,60 @@ void pcmanager_set_host_gpu(pcmanager_t *manager, const uuidstr_t *uuid, int ven
     }
 }
 
+int stream_volume_get(const stream_volume_t *volume, const char *program) {
+    if (program[0] == '\0') {
+        return volume->pc_set ? volume->pc : -1;
+    }
+    for (int i = 0; i < volume->program_count; ++i) {
+        if (SDL_strcasecmp(volume->programs[i].name, program) == 0) {
+            return volume->programs[i].level;
+        }
+    }
+    return -1;
+}
+
+bool stream_volume_set(stream_volume_t *volume, const char *program, int level) {
+    if (level > 100) {
+        level = 100;
+    }
+    if (program[0] == '\0') {
+        volume->pc_set = level >= 0;
+        volume->pc = level >= 0 ? level : 0;
+        return true;
+    }
+    int i = 0;
+    while (i < volume->program_count && SDL_strcasecmp(volume->programs[i].name, program) != 0) {
+        ++i;
+    }
+    if (level < 0) {
+        if (i < volume->program_count) {
+            volume->program_count--;
+            for (; i < volume->program_count; ++i) {
+                volume->programs[i] = volume->programs[i + 1];
+            }
+        }
+        return true;
+    }
+    if (i == volume->program_count) {
+        if (i >= STREAM_VOLUME_PROGRAMS_MAX || SDL_strlen(program) >= STREAM_VOLUME_NAME_MAX) {
+            return false;
+        }
+        SDL_strlcpy(volume->programs[i].name, program, sizeof(volume->programs[i].name));
+        volume->program_count++;
+    }
+    volume->programs[i].level = level;
+    return true;
+}
+
+void pcmanager_set_host_volume(pcmanager_t *manager, const uuidstr_t *uuid, const char *program, int level) {
+    pcmanager_lock(manager);
+    pclist_t *node = pclist_find_by_uuid(manager, uuid);
+    if (node != NULL) {
+        stream_volume_set(&node->volume, program, level);
+    }
+    pcmanager_unlock(manager);
+}
+
 bool pcmanager_select(pcmanager_t *manager, const uuidstr_t *uuid) {
     pcmanager_lock(manager);
     const pclist_t *node = pcmanager_node(manager, uuid);

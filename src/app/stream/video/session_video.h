@@ -24,6 +24,10 @@ void session_video_prepare_stream(void);
  */
 bool coop_composite_started(void);
 
+/** The two PCs' encoders do not match, so their halves cannot make one picture (coop_poc_params_mismatch()). Set at
+ *  the first pair of pictures that shows it, for the whole session. */
+bool coop_pictures_incompatible(void);
+
 /** How long the co-op start waits for the second PC's first live frame before it gives up with the co-op error.
  *  Was 30 s, but nothing waited that long: the primary host dropped the stream after ~8 s without pings. Measured
  *  second-PC starts: 1.7-10 s (PC2, SKYNET), ~20 s on a cold VEGA (2026-10-22). */

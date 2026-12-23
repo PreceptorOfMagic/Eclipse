@@ -3,6 +3,7 @@
 #include "launcher.controller.h"
 #include "server.context_menu.h"
 #include "pin.dialog.h"
+#include "volume.dialog.h"
 #include "ui/root.h"
 
 #include "backend/types.h"
@@ -36,6 +37,8 @@ static void open_info(const pclist_t *node);
 static void show_hidden_apps(const pclist_t *node);
 
 static void set_login_pin(const pclist_t *node);
+
+static void set_volume(const pclist_t *node);
 
 static void forget_host(const pclist_t *node);
 
@@ -88,6 +91,10 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *parent) {
     lv_obj_add_flag(set_pin_btn, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_user_data(set_pin_btn, set_login_pin);
 
+    lv_obj_t *volume_btn = lv_list_add_btn(content, NULL, locstr("Volume while streaming"));
+    lv_obj_add_flag(volume_btn, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_user_data(volume_btn, set_volume);
+
     lv_obj_t *forget_btn = lv_list_add_btn(content, NULL, locstr("Forget"));
     lv_obj_add_flag(forget_btn, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_user_data(forget_btn, forget_host);
@@ -130,6 +137,8 @@ static void context_menu_click_cb(lv_event_t *e) {
         show_hidden_apps(node);
     } else if (target_userdata == set_login_pin) {
         set_login_pin(node);
+    } else if (target_userdata == set_volume) {
+        set_volume(node);
     }
 }
 
@@ -162,6 +171,11 @@ static void set_login_pin(const pclist_t *node) {
      * this menu has to keep alive. */
     uuidstr_t uuid = node->id;
     pin_dialog_open(&uuid, NULL, NULL);
+}
+
+static void set_volume(const pclist_t *node) {
+    uuidstr_t uuid = node->id;
+    volume_dialog_open(&uuid, NULL, NULL);
 }
 
 static void forget_host(const pclist_t *node) {

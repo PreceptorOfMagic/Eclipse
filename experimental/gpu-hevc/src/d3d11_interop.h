@@ -41,18 +41,19 @@ struct D3D11Sharing {
             }
         return false;
     }
+    static bool supportedVendor(UINT id) { return id==0x10de || id==0x1002 || id==0x8086; } // NVIDIA, AMD, Intel
     D3D11Sharing(OpenCL& api,ID3D11Device* existing):cl(api),device(existing) {
         if(!existing)throw std::runtime_error("Missing D3D11 capture device");
         existing->GetImmediateContext(&context);
         ComPtr<IDXGIDevice> dxgi;dxCheck(device.As(&dxgi),"capture DXGI device");
         ComPtr<IDXGIAdapter> base;dxCheck(dxgi->GetAdapter(&base),"capture adapter");dxCheck(base.As(&adapter),"capture adapter identity");
         DXGI_ADAPTER_DESC1 desc;dxCheck(adapter->GetDesc1(&desc),"capture adapter description");
-        if((desc.VendorId!=0x10de && desc.VendorId!=0x1002) || (desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) || !associate())
+        if(!supportedVendor(desc.VendorId) || (desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) || !associate())
             throw std::runtime_error("Capture device has no supported associated OpenCL GPU");
     }
     D3D11Sharing(OpenCL& api,const std::string& vendor):cl(api) {
-        UINT wanted=vendor=="NVIDIA"?0x10de:vendor=="AMD"?0x1002:0;
-        if(!wanted)throw std::runtime_error("Expected NVIDIA or AMD adapter");
+        UINT wanted=vendor=="NVIDIA"?0x10de:vendor=="AMD"?0x1002:vendor=="INTEL"?0x8086:0;
+        if(!wanted)throw std::runtime_error("Expected NVIDIA, AMD or INTEL adapter");
         ComPtr<IDXGIFactory1> factory;dxCheck(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"DXGI factory");
         for(UINT index=0;;index++) {
             adapter.Reset();HRESULT e=factory->EnumAdapters1(index,&adapter);

@@ -509,6 +509,38 @@ void gs_set_coop(GS_CLIENT hnd, bool coop, bool tuning) {
     hnd->umbra_coop_tuning = coop && tuning;
 }
 
+void gs_set_virtual_display(GS_CLIENT hnd, bool on) {
+    hnd->virtual_display = on;
+}
+
+void gs_set_stream_volume(GS_CLIENT hnd, int volume, const char *programs) {
+    hnd->volume_set = volume >= 0;
+    hnd->volume = volume;
+    snprintf(hnd->program_volumes, sizeof(hnd->program_volumes), "%s", programs != NULL ? programs : "");
+}
+
+/** Program names are the user's: everything but plain letters, digits and "._-" is percent-encoded. Not through
+ *  append_param(), which cuts a value at 255 bytes. */
+static void append_program_volumes(char *url, size_t url_len, const char *programs) {
+    static const char hex[] = "0123456789ABCDEF";
+    char param[sizeof("umbraAppVolumes=") + 3 * sizeof(((GS_CLIENT) 0)->program_volumes)] = "umbraAppVolumes=";
+    size_t n = strlen(param);
+    for (const unsigned char *p = (const unsigned char *) programs; *p != '\0'; ++p) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+            *p == '.' || *p == '_' || *p == '-') {
+            param[n++] = (char) *p;
+        } else {
+            param[n++] = '%';
+            param[n++] = hex[*p >> 4];
+            param[n++] = hex[*p & 15];
+        }
+    }
+    param[n] = '\0';
+    if (!append_params_raw(url, url_len, param)) {
+        commons_log_warn("GameStream", "Program volumes left out: the launch URL is full");
+    }
+}
+
 void gs_set_host_monitor_off(GS_CLIENT hnd, bool off) {
     hnd->umbra_monitor_off = off;
 }
@@ -626,6 +658,9 @@ int gs_start_app(GS_CLIENT hnd, PSERVER_DATA server, STREAM_CONFIGURATION *confi
     }
     if (hnd->aurora_gpu_hevc) append_param(url, sizeof(url), "auroraGpuHevc", "1");
     if (hnd->umbra_coop) append_param(url, sizeof(url), "umbraCoop", "%d", hnd->umbra_coop_tuning ? 1 : 0);
+    if (hnd->virtual_display) append_param(url, sizeof(url), "virtualDisplay", "1");
+    if (hnd->volume_set) append_param(url, sizeof(url), "umbraVolume", "%d", hnd->volume);
+    if (hnd->program_volumes[0] != '\0') append_program_volumes(url, sizeof(url), hnd->program_volumes);
     if (hnd->umbra_monitor_off) append_param(url, sizeof(url), "umbraMonitorOff", "1");
     if (hnd->wired_mac[0] != '\0') {
         append_param(url, sizeof(url), "auroraWiredMac", "%s", hnd->wired_mac);
@@ -743,7 +778,9 @@ int gs_quit_app(GS_CLIENT hnd, PSERVER_DATA server) {
     return ret;
 }
 
-int gs_get_host_log(GS_CLIENT hnd, const SERVER_DATA *server, int max_bytes, char **text) {
+/** GET one of Umbra's plain-text resources. */
+static int get_host_text(GS_CLIENT hnd, const SERVER_DATA *server, const char *resource, const char *query,
+                         char **text) {
     *text = NULL;
     char url[4096];
     HTTP_DATA *data = http_data_alloc();
@@ -752,8 +789,8 @@ int gs_get_host_log(GS_CLIENT hnd, const SERVER_DATA *server, int max_bytes, cha
     }
     int ret = GS_OK;
     if (!construct_url(hnd, url, sizeof(url), true, server->serverInfo.address, server_port(server, true),
-                       "umbralog", "bytes=%d", max_bytes)) {
-        ret = gs_set_error(GS_FAILED, "Failed to build the host log URL");
+                       resource, "%s", query)) {
+        ret = gs_set_error(GS_FAILED, "Failed to build the host URL");
     } else if ((ret = http_request(hnd->http, url, data)) == GS_OK) {
         char *copy = malloc(data->size + 1);
         if (copy == NULL) {
@@ -766,6 +803,16 @@ int gs_get_host_log(GS_CLIENT hnd, const SERVER_DATA *server, int max_bytes, cha
     }
     http_data_free(data);
     return ret;
+}
+
+int gs_get_host_log(GS_CLIENT hnd, const SERVER_DATA *server, int max_bytes, char **text) {
+    char query[32];
+    snprintf(query, sizeof(query), "bytes=%d", max_bytes);
+    return get_host_text(hnd, server, "umbralog", query, text);
+}
+
+int gs_get_host_volumes(GS_CLIENT hnd, const SERVER_DATA *server, char **text) {
+    return get_host_text(hnd, server, "umbravolume", "v=1", text);
 }
 
 int gs_download_cover(GS_CLIENT hnd, const SERVER_DATA *server, int appid, const char *path) {

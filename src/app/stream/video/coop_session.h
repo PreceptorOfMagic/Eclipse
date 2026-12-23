@@ -24,6 +24,7 @@
 
 #include <stdbool.h>
 
+#include "coop_apps.h"
 #include "coop_stream_mode.h"
 #include "uuidstr.h"
 
@@ -51,6 +52,9 @@ typedef struct {
      *  have the same name. */
     int primary_app_id;
     int secondary_app_id;
+    /** Those apps' names as each host lists them; empty = the Co-op Pane (coop_apps.h). */
+    char primary_app[COOP_APP_NAME_MAX];
+    char secondary_app[COOP_APP_NAME_MAX];
     /** COOP_ORIENTATION_HORIZONTAL / _VERTICAL, snapshotted at launch. Orientation
      *  selects a whole composition path, so it must not change mid-session. */
     int orientation;
@@ -77,6 +81,9 @@ typedef struct {
  * COOP_SESSION_APP_NAME. If it is stale or points at another app, the list is searched
  * by exact name instead. Returns 0 when the host does not expose the co-op entry. */
 int coop_session_resolve_app_id(const struct APP_LIST *apps, int preferred_id);
+
+/** Set for the second process when its app is not the Co-op Pane: coop_app_name_check() of the name, in decimal. */
+#define COOP_APP_CHECK_ENV "COOP_APP_CHECK"
 
 /** Record the session the user just configured. Copied, not referenced. */
 void coop_session_set(const coop_session_t *session);

@@ -81,6 +81,9 @@ Eclipse itself. Current limits of a local-host session:
 - **Co-op says the app is missing:** confirm both hosts use the matching Umbra release,
   reconnect and retry. If automatic pane creation fails, collect logs and report it; do not
   create or rename an application entry as part of installation.
+- **Only one PC appears although each streams on its own:** one of the PCs most likely encodes with Intel graphics.
+  That needs Umbra 0.5.4 or newer on both PCs. With older versions, set Umbra on that PC to use its NVIDIA or AMD
+  card (Configuration > Audio/Video > Adapter Name), if it has one.
 - **A pane is black or shows the wrong desktop:** test a normal Desktop session on that host,
   then collect logs from the failing co-op attempt. Include whether Eclipse runs on a host PC.
 - **Resolution or refresh is wrong:** report the requested mode, both releases and the

@@ -42,7 +42,7 @@ const char *coop_gpu_vendor_token(coop_gpu_vendor_t vendor) {
 }
 
 /** Tested here means: this project has actually run co-op on it. That is NVIDIA and AMD
- *  and nothing else -- Intel has never been in the rig, and the software encoder has
+ *  and Intel (an HD 615 host, 2026-12-23) -- the software encoder has
  *  never been asked to feed a 4K composite. */
 coop_host_facts_t coop_host_facts_from_server(const SERVER_DATA *server,
                                              coop_gpu_vendor_t saved_vendor) {
@@ -59,13 +59,23 @@ coop_host_facts_t coop_host_facts_from_server(const SERVER_DATA *server,
          * encoder installed). Values mirror backend/aurora_host_caps.h. */
         facts.gpu_hevc_known = server->umbraCapsKnown && (server->umbraCaps & 0x4) != 0;
         facts.gpu_hevc_installed = facts.gpu_hevc_known && (server->umbraCaps & 0x8) != 0;
+        /* The encoder of Umbra 0.5.1 and older is installed on Intel PCs but refuses to open there; bit 5
+         * (UMBRA_CAP_GPU_HEVC_INTEL) is the build whose encoder accepts Intel. */
+        if (facts.vendor == COOP_GPU_INTEL && (server->umbraCaps & 0x20) == 0) {
+            facts.gpu_hevc_installed = false;
+        }
     }
     facts.vendor_known = facts.vendor != COOP_GPU_UNKNOWN;
     return facts;
 }
 
 static bool vendor_is_tested(coop_gpu_vendor_t vendor) {
-    return vendor == COOP_GPU_NVIDIA || vendor == COOP_GPU_AMD;
+    return vendor == COOP_GPU_NVIDIA || vendor == COOP_GPU_AMD || vendor == COOP_GPU_INTEL;
+}
+
+/** The makes of GPU Umbra's GPU HEVC encoder opens on. */
+static bool vendor_has_gpu_hevc(coop_gpu_vendor_t vendor) {
+    return vendor == COOP_GPU_NVIDIA || vendor == COOP_GPU_AMD || vendor == COOP_GPU_INTEL;
 }
 
 coop_stream_plan_t coop_stream_plan(const coop_host_facts_t *primary, const coop_host_facts_t *secondary,
@@ -96,8 +106,8 @@ coop_stream_plan_t coop_stream_plan_ex(const coop_host_facts_t *primary, const c
     (void) setting;
     plan.mode = COOP_STREAM_CORE;
     plan.gpu_hevc = experimental_gpu_hevc && plan.vendors_known &&
-                    vendor_is_tested(primary->vendor) && vendor_is_tested(secondary->vendor) &&
-                    (primary->vendor == COOP_GPU_AMD || secondary->vendor == COOP_GPU_AMD);
+                    vendor_has_gpu_hevc(primary->vendor) && vendor_has_gpu_hevc(secondary->vendor) &&
+                    !(primary->vendor == COOP_GPU_NVIDIA && secondary->vendor == COOP_GPU_NVIDIA);
 
     /* ---- HDR, decided on its own evidence -------------------------------------
      *

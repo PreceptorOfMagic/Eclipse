@@ -222,6 +222,15 @@ typedef struct app_settings_t {
      *  /tmp/coop-spawn sentinel into a real setting. */
     char *coop_primary_uuid;
     char *coop_secondary_uuid;
+    /** THE APPS OF A CO-OP SESSION (coop_apps.h). Names, because an app's id belongs to the host that issued it;
+     *  empty = the Co-op Pane. They go with the two PCs above. linked: one choice for both PCs. */
+    bool coop_apps_linked;
+    char *coop_primary_app;
+    char *coop_secondary_app;
+    /** The ids the last co-op session started those apps under, 0 when none is open any more (an ordinary stream
+     *  from either PC clears them). They tell a game left running by co-op from the same game streamed alone. */
+    int coop_open_primary_id;
+    int coop_open_secondary_id;
     /** THE PAIR THE LAUNCH POPUP SHOULD OPEN ON, when the user does not want "whatever
      *  was used last". Empty (the default) means exactly that -- fall back to the last
      *  session, then to the selected PC, then to the first paired ones.

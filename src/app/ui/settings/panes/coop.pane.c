@@ -1836,7 +1836,7 @@ static void build_gpu_rows(coop_pane_t *pane, lv_obj_t *view) {
     pref_header(view, locstr("Graphics cards"));
     pref_desc_label(view, locstr("Co-op composes one HEVC picture from both PCs. Two NVIDIA "
                                  "cards share it with their own encoders; when either PC has an AMD "
-                                 "card both use Umbra's GPU HEVC encoder instead. Umbra reports its "
+                                 "or Intel card both use Umbra's GPU HEVC encoder instead. Umbra reports its "
                                  "card; for any other host Eclipse asks once and remembers the "
                                  "answer here."), false);
     for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL; cur = cur->next) {
@@ -1972,12 +1972,13 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
                                  "Both halves of the screen are ONE HEVC picture, so both PCs must "
                                  "encode it the same way -- that is why co-op ignores the Video codec "
                                  "setting. Automatic picks from the pair: NVIDIA + NVIDIA use their own "
-                                 "encoders; NVIDIA + AMD and AMD + AMD use Umbra's GPU HEVC encoder on "
-                                 "both, because an NVIDIA and an AMD encoder split the picture into "
-                                 "different block sizes and one half comes out flat grey.\n\n"
-                                 "\"Each PC's own encoder\" on a pair with an AMD card gives that grey "
-                                 "or corrupt half. \"GPU HEVC encoder on both PCs\" works on any pair "
-                                 "but uses the graphics card harder than NVIDIA's own encoder. The "
+                                 "encoders; a pair with an AMD or Intel card uses Umbra's GPU HEVC encoder "
+                                 "on both, because different makes of card split the picture into "
+                                 "different block sizes and the halves cannot be joined.\n\n"
+                                 "\"Each PC's own encoder\" does not work on such a pair. "
+                                 "\"GPU HEVC encoder on both PCs\" works with NVIDIA, AMD and Intel "
+                                 "cards (Intel needs Umbra 0.5.4 or newer) but uses the graphics card harder "
+                                 "than NVIDIA's own encoder. The "
                                  "co-op launch screen says which one a session uses."), false);
 
     pref_checkbox(view, locstr("Co-op tuning on the host PCs"), &app_configuration->coop_host_tuning, false);

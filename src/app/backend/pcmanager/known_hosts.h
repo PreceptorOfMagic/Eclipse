@@ -39,6 +39,7 @@ typedef struct known_host_t {
     /** What the USER said this PC's GPU is (coop_gpu_vendor_t), asked once when co-op
      *  needed to know and the host could not say. 0 = never answered. */
     int gpu_vendor;
+    stream_volume_t volume;
     struct known_host_t *next;
 } known_host_t;
 

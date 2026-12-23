@@ -7,6 +7,7 @@
 #include "backend/pcmanager.h"
 #include "backend/types.h"
 #include "ui/launcher/pin.dialog.h"
+#include "ui/launcher/volume.dialog.h"
 #include "ui/settings/settings.controller.h"
 
 #include "lvgl/util/lv_app_utils.h"
@@ -36,6 +37,7 @@ typedef struct host_pane_t {
 /** Per-row state: which host it is, and the label that says what it holds. */
 typedef struct host_pin_row_t {
     uuidstr_t uuid;
+    bool volume;            /* a volume row, not a sign-in one */
     lv_obj_t *value;
 } host_pin_row_t;
 
@@ -56,6 +58,12 @@ static void row_value_refresh(void *userdata) {
     if (row == NULL || row->value == NULL) {
         return;
     }
+    if (row->volume) {
+        char text[96];
+        volume_summary(&row->uuid, text, sizeof(text));
+        lv_label_set_text(row->value, text);
+        return;
+    }
     const pclist_t *node = pcmanager_node(pcmanager, &row->uuid);
     const bool set = node != NULL && node->pin_code != NULL && node->pin_code[0] != '\0';
     lv_label_set_text(row->value, !set ? locstr("Not set")
@@ -66,20 +74,25 @@ static void row_value_refresh(void *userdata) {
 
 static void row_clicked_cb(lv_event_t *e) {
     host_pin_row_t *row = lv_event_get_user_data(e);
-    pin_dialog_open(&row->uuid, row_value_refresh, row);
+    if (row->volume) {
+        volume_dialog_open(&row->uuid, row_value_refresh, row);
+    } else {
+        pin_dialog_open(&row->uuid, row_value_refresh, row);
+    }
 }
 
 static void row_deleted_cb(lv_event_t *e) {
     lv_mem_free(lv_event_get_user_data(e));
 }
 
-static void build_host_row(lv_obj_t *parent, const pclist_t *node) {
+static void build_host_row(lv_obj_t *parent, const pclist_t *node, bool volume) {
     host_pin_row_t *row = lv_mem_alloc(sizeof(*row));
     if (row == NULL) {
         return;
     }
     lv_memset_00(row, sizeof(*row));
     row->uuid = node->id;
+    row->volume = volume;
 
     /* A BUTTON, not a plain container: only group_def widgets join the focus group, so
      * an lv_obj row is unreachable with a d-pad. Styled flat so it reads as a list row
@@ -139,6 +152,16 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
                                  "and never applies to the computer this app is running on."),
                     false);
 
+    pref_header(view, locstr("Volume while streaming"));
+    pref_desc_label(view, locstr("Choose a PC to set the volume it streams at, and the volume of single programs on "
+                                 "it. Its own volume comes back when the stream ends. Needs Umbra on the computer."),
+                    false);
+    for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL; cur = cur->next) {
+        if (cur->server != NULL && !local_host_is_this_pc(cur->server->serverInfo.address)) {
+            build_host_row(view, cur, true);
+        }
+    }
+
     pref_header(view, locstr("Wake & sign-in"));
     pref_desc_label(view, locstr("A PC woken from sleep comes back to the Windows sign-in screen. "
                                  "These settings let Eclipse sign in for you."), false);
@@ -181,7 +204,7 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
         if (cur->server == NULL || local_host_is_this_pc(cur->server->serverInfo.address)) {
             continue;
         }
-        build_host_row(view, cur);
+        build_host_row(view, cur, false);
         hosts++;
     }
     if (hosts == 0) {

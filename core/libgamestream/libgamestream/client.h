@@ -115,6 +115,18 @@ void gs_set_gpu_hevc(GS_CLIENT hnd, bool enabled);
  *  0 when not. Not co-op: nothing is sent. Stock hosts ignore the argument. */
 void gs_set_coop(GS_CLIENT hnd, bool coop, bool tuning);
 
+/** Ask the host to run the app on a virtual display of the stream's size: /launch and /resume carry
+ *  virtualDisplay=1 (Apollo and its forks). Nothing is sent when false. */
+void gs_set_virtual_display(GS_CLIENT hnd, bool on);
+
+/** Volumes for an Umbra host (UmbraCaps bit 6) to set while this client streams: @p volume in percent, negative =
+ *  leave it; @p programs "name.exe:30|other.exe:100", NULL or empty = none. Sent on /launch and /resume. */
+void gs_set_stream_volume(GS_CLIENT hnd, int volume, const char *programs);
+
+/** Umbra: the PC's volume and the programs in its mixer (GET /umbravolume, paired client), one per line. On GS_OK
+ *  *text is malloc'd. */
+int gs_get_host_volumes(GS_CLIENT hnd, const SERVER_DATA *server, char **text);
+
 /** Ask an Umbra host (serverinfo UmbraCaps bit 4) to switch its physical monitor(s) off while this client
  *  streams: /launch and /resume carry umbraMonitorOff=1. Nothing is sent when false. */
 void gs_set_host_monitor_off(GS_CLIENT hnd, bool off);

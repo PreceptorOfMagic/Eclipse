@@ -71,6 +71,11 @@ typedef struct {
     unsigned sps_rps0_first_neg_delta;   /**< 1 == POC-1; 0 == no negative refs */
     unsigned sps_rps0_first_neg_used;    /**< used_by_curr_pic_s0_flag[0] */
     unsigned sps_rps0_unresolved;        /**< 1 = inter-predicted set; delta not derivable here */
+    /* CODING TOOLS THE SLICE DATA ITSELF DEPENDS ON -- see coop_poc_params_mismatch(). */
+    unsigned log2_min_cb, log2_min_tb, log2_diff_max_min_tb;
+    unsigned max_th_depth_inter, max_th_depth_intra;
+    bool amp_enabled, sign_data_hiding, transform_skip, cu_qp_delta_enabled;
+    unsigned diff_cu_qp_delta_depth;
     bool valid;
 } coop_poc_params_t;
 
@@ -128,6 +133,16 @@ bool coop_slice_refcheck(const coop_poc_params_t *p, const unsigned char *nal, s
  * Both hosts run identical encoder settings, so this only needs doing once.
  */
 bool coop_poc_params_parse(const unsigned char *au, size_t len, coop_poc_params_t *out);
+
+/**
+ * Can slices coded against @p b sit in a picture described by @p a? The composite carries ONE SPS and PPS (ours), and
+ * a slice's entropy-coded data can only be read with the block sizes and coding tools it was written with, so a
+ * difference in any of them makes the other half undecodable. No header rewrite can repair that: the two PCs' encoders
+ * do not match (NVIDIA against Intel, measured 2026-12-23: 59 of 60 pictures could not be composed).
+ *
+ * @return NULL when they match, otherwise the name of the first difference, for the log.
+ */
+const char *coop_poc_params_mismatch(const coop_poc_params_t *a, const coop_poc_params_t *b);
 
 /**
  * Read slice_pic_order_cnt_lsb from a slice NAL (payload, no start code).

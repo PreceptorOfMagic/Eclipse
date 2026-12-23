@@ -50,6 +50,7 @@
 #include "stream/input/coop_assign.h"
 #include "stream/input/coop_pi_pads.h"
 #include "stream/input/coop_pointer.h"
+#include "stream/video/coop_apps.h"
 #include "stream/video/coop_session.h"
 #include "stream/audio/coop_audio.h"
 #include "stream/video/coop_tunables.h"
@@ -198,6 +199,28 @@ typedef struct coop_dialog_t {
     lv_obj_t *role_name[2];
     lv_obj_t *role_icon[2];
 
+    /* App section (coop_apps.h): what each MACHINE opens. A choice is a name, "" = the Co-op Pane's desktop.
+     * apps_linked: one choice for both. app_cursor: 0 = the link, 1 / 2 = machine 0 / 1. */
+    bool apps_linked;
+    char app_choice[2][COOP_APP_NAME_MAX];
+    lv_obj_t *app_row;
+    lv_obj_t *app_link;
+    lv_obj_t *app_link_text;
+    lv_obj_t *app_card[2];
+    lv_obj_t *app_name[2];
+    int app_cursor;
+    bool app_focused;
+    /** Each machine's app list, for the picker. Loaded when the dialog opens and when a machine changes. */
+    struct {
+        struct coop_dialog_t *dlg;
+        apploader_t *loader;
+        apploader_list_t *list;
+        bool failed;
+    } apps[2];
+    /** The open picker, NULL when closed, and whose app it chooses: a machine, or -1 for both. */
+    lv_obj_t *picker;
+    int picker_machine;
+
     /** Rescans for controllers while the dialog is open, so a pad switched on after it
      *  opened turns up on its own instead of needing the screen reopened. */
     lv_timer_t *rescan;
@@ -240,6 +263,11 @@ static void refresh_orientation(coop_dialog_t *dlg);
 static void refresh_roles(coop_dialog_t *dlg);
 static void refresh_pcs(coop_dialog_t *dlg);
 static void refresh_mode_banner(coop_dialog_t *dlg);
+static void refresh_apps(coop_dialog_t *dlg);
+static void apps_load(coop_dialog_t *dlg, int machine);
+static void apps_unload(coop_dialog_t *dlg, int machine);
+static void picker_deleted_cb(lv_event_t *e);
+static int local_pane_side_for(const uuidstr_t *primary, const uuidstr_t *secondary);
 static void refresh_machine_facts(coop_dialog_t *dlg);
 
 static void launch_session(coop_dialog_t *dlg);
@@ -353,6 +381,9 @@ struct coop_app_resolution_t {
     uuidstr_t host[2];
     char host_name[2][64];
     int app_id[2];
+    /* The chosen apps (app_configuration, written by launch_session): the wanted name, replaced by the name the
+     * host itself uses once found. "" = the Co-op Pane. */
+    char app_name[2][COOP_APP_NAME_MAX];
     /* What each PC was ALREADY running when its list came in (0 = nothing), and that app's name
      * -- a host busy with a different app refuses the co-op launch (issue #33). */
     int running_id[2];
@@ -388,6 +419,10 @@ static void coop_app_resolution_finish(coop_app_resolution_t *resolution, bool s
         return;
     }
     resolution->finished = true;
+    if (success) {
+        settings_set_string(&app_configuration->coop_primary_app, resolution->app_name[0]);
+        settings_set_string(&app_configuration->coop_secondary_app, resolution->app_name[1]);
+    }
     resolution->callback(resolution, success, failed_host, code, detail, resolution->userdata);
     coop_app_resolution_destroy(resolution);
 }
@@ -413,7 +448,15 @@ static void coop_app_list_loaded(apploader_list_t *apps, void *userdata) {
         }
         tail = item;
     }
-    resolution->app_id[host] = coop_session_resolve_app_id(head, preferred);
+    resolution->app_id[host] = coop_app_resolve(head, resolution->app_name[host], preferred);
+    if (!coop_app_is_pane(resolution->app_name[host])) {
+        for (const APP_LIST *it = head; it != NULL; it = it->next) {
+            if (it->id == resolution->app_id[host] && it->name != NULL) {
+                SDL_strlcpy(resolution->app_name[host], it->name, sizeof(resolution->app_name[host]));
+                break;
+            }
+        }
+    }
     const int running = pcmanager_server_current_app(pcmanager, &resolution->host[host]);
     resolution->running_id[host] = running;
     resolution->running_name[host][0] = '\0';
@@ -456,6 +499,7 @@ static coop_app_resolution_t *coop_app_resolution_start(app_t *global,
     resolution->host[1] = *secondary;
     resolution->callback = callback;
     resolution->userdata = userdata;
+    const char *names[2] = {app_configuration->coop_primary_app, app_configuration->coop_secondary_app};
     const uuidstr_t *hosts[2] = {primary, secondary};
     const apploader_cb_t callbacks = {
             .data = coop_app_list_loaded,
@@ -465,6 +509,7 @@ static coop_app_resolution_t *coop_app_resolution_start(app_t *global,
         const pclist_t *node = pcmanager_node(pcmanager, hosts[i]);
         SDL_strlcpy(resolution->host_name[i], host_display_name(node),
                     sizeof(resolution->host_name[i]));
+        SDL_strlcpy(resolution->app_name[i], names[i] != NULL ? names[i] : "", sizeof(resolution->app_name[i]));
         resolution->query[i].resolution = resolution;
         resolution->query[i].host = i;
         if (i == skip) {
@@ -496,13 +541,20 @@ static coop_stream_plan_t plan_for_pair(const uuidstr_t *primary, const uuidstr_
     return coop_session_plan_for_pair(primary, secondary, NULL);
 }
 
+/** Can this PC take part? Only one Eclipse has been paired with (`known`, which a sleeping PC keeps): the network
+ *  search also lists strangers and second entries of the same PC, which can only refuse the launch. THIS PC needs
+ *  no pairing, because its side can run here without a stream (coop_dialog_t.lp_side). */
+static bool pc_eligible(const pclist_t *node) {
+    return node->server != NULL && (node->known || local_host_is_this_pc(node->server->serverInfo.address));
+}
+
 /** How many machines this dialog could put in a column. Deliberately the same test the
- *  selection below uses (`server != NULL`), so "is there a choice?" and "what can be
+ *  selection below uses (pc_eligible), so "is there a choice?" and "what can be
  *  chosen?" can never disagree. */
 static int eligible_pc_count(void) {
     int n = 0;
     for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL; cur = cur->next) {
-        if (cur->server != NULL) {
+        if (pc_eligible(cur)) {
             n++;
         }
     }
@@ -539,7 +591,7 @@ static void resolve_hosts(coop_dialog_t *dlg) {
             continue;
         }
         for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL; cur = cur->next) {
-            if (cur->server == NULL || !uuidstr_t_equals_s(&cur->id, want[w])) {
+            if (!pc_eligible(cur) || !uuidstr_t_equals_s(&cur->id, want[w])) {
                 continue;
             }
             if (n == 1 && uuidstr_t_equals_t(&found[0], &cur->id)) {
@@ -552,14 +604,14 @@ static void resolve_hosts(coop_dialog_t *dlg) {
     /* The selected PC is the natural player 1 when nothing has been remembered. */
     if (n == 0) {
         for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL; cur = cur->next) {
-            if (cur->server != NULL && cur->selected) {
+            if (pc_eligible(cur) && cur->selected) {
                 found[n++] = cur->id;
                 break;
             }
         }
     }
     for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL && n < 2; cur = cur->next) {
-        if (cur->server == NULL) {
+        if (!pc_eligible(cur)) {
             continue;
         }
         if (n == 1 && uuidstr_t_equals_t(&found[0], &cur->id)) {
@@ -577,7 +629,7 @@ static void resolve_hosts(coop_dialog_t *dlg) {
         }
     }
     /* THE CHOOSER APPEARS ONLY WHEN THERE IS SOMETHING TO CHOOSE. Counted over exactly
-     * the machines the chooser can offer -- the same `server != NULL` set the fallback
+     * the machines the chooser can offer -- the same pc_eligible() set the fallback
      * above picks from -- so the row cannot appear listing fewer PCs than it claims, or
      * stay hidden while a third one is selectable. */
     dlg->pc_choosable = eligible_pc_count() > 2;
@@ -1005,7 +1057,7 @@ static void cycle_pc(coop_dialog_t *dlg, int side) {
     const pclist_t *next = NULL;
     bool seen_current = false;
     for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL; cur = cur->next) {
-        if (cur->server == NULL || uuidstr_t_equals_t(&cur->id, other)) {
+        if (!pc_eligible(cur) || uuidstr_t_equals_t(&cur->id, other)) {
             continue;                       /* the same PC cannot hold both panes */
         }
         if (first_eligible == NULL) {
@@ -1029,10 +1081,15 @@ static void cycle_pc(coop_dialog_t *dlg, int side) {
         return;                             /* nothing else to move to */
     }
     dlg->machine_uuid[side] = next->id;
+    if (!dlg->apps_linked) {
+        dlg->app_choice[side][0] = '\0';       /* the choice was made from the other PC's list */
+    }
+    apps_load(dlg, side);
     refresh_machine_facts(dlg);
     refresh_pcs(dlg);
     refresh_pads(dlg);
     refresh_roles(dlg);
+    refresh_apps(dlg);
     refresh_mode_banner(dlg);
 }
 
@@ -1516,7 +1573,7 @@ static void wake_stop(coop_dialog_t *dlg) {
  *  They are only hidden, never destroyed: a wake that times out has to put the screen
  *  back exactly as it was so the choices are not lost. */
 static void wake_sections_hidden(coop_dialog_t *dlg, bool hidden) {
-    lv_obj_t *rows[] = {dlg->pad_box, dlg->orient_row, dlg->role_row};
+    lv_obj_t *rows[] = {dlg->pad_box, dlg->app_row, dlg->orient_row, dlg->role_row};
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
         if (rows[i] == NULL) {
             continue;
@@ -1682,8 +1739,13 @@ static void busy_confirm_cb(lv_event_t *e) {
 /** True when a PC runs a different app and the user is now being asked about it. */
 static bool busy_ask(coop_dialog_t *dlg, const coop_app_resolution_t *resolution) {
     unsigned mask = 0;
+    /* The chosen app already running, but not from co-op: resuming it would show the monitor it was started on, not
+     * a display of this half's size. So it counts as busy. The pane has its own display either way. */
+    const int open_id[2] = {app_configuration->coop_open_primary_id, app_configuration->coop_open_secondary_id};
     for (int h = 0; h < 2; ++h) {
-        if (resolution->running_id[h] != 0 && resolution->running_id[h] != resolution->app_id[h]) {
+        if (resolution->running_id[h] != 0 &&
+            (resolution->running_id[h] != resolution->app_id[h] ||
+             (!coop_app_is_pane(resolution->app_name[h]) && resolution->running_id[h] != open_id[h]))) {
             mask |= 1u << h;
         }
     }
@@ -1743,6 +1805,11 @@ static void coop_app_resolution_done(coop_app_resolution_t *resolution, bool suc
                           ? resolution->host_name[failed_host] : locstr("One PC");
         if (dlg->wake_label != NULL) {
             if (code == 0 && failed_host >= 0 && failed_host < 2 &&
+                !coop_app_is_pane(resolution->app_name[failed_host])) {
+                lv_label_set_text_fmt(dlg->wake_label, locstr("%s does not have \"%s\". Choose another app, or "
+                                                              "\"Separate per PC\"."),
+                                      who, resolution->app_name[failed_host]);
+            } else if (code == 0 && failed_host >= 0 && failed_host < 2 &&
                 host_builds_coop_pane(&resolution->host[failed_host])) {
                 lv_label_set_text_fmt(
                         dlg->wake_label,
@@ -1793,12 +1860,11 @@ static void begin_app_resolution(coop_dialog_t *dlg) {
         const pclist_t *primary = pcmanager_node(pcmanager, &dlg->wake_primary);
         const pclist_t *secondary = pcmanager_node(pcmanager, &dlg->wake_secondary);
         if (dlg->lp_side >= 0) {
-            lv_label_set_text_fmt(dlg->wake_label, locstr("Checking '%s' on %s..."), COOP_SESSION_APP_NAME,
+            lv_label_set_text_fmt(dlg->wake_label, locstr("Checking the app on %s..."),
                                   host_display_name(dlg->lp_side == 0 ? secondary : primary));
         } else {
-            lv_label_set_text_fmt(dlg->wake_label, locstr("Checking '%s' on %s and %s..."),
-                                  COOP_SESSION_APP_NAME, host_display_name(primary),
-                                  host_display_name(secondary));
+            lv_label_set_text_fmt(dlg->wake_label, locstr("Checking the apps on %s and %s..."),
+                                  host_display_name(primary), host_display_name(secondary));
         }
     }
     dlg->app_resolution = coop_app_resolution_start(
@@ -2121,6 +2187,28 @@ static void show_hub_route_failure(const coop_dialog_t *dlg, size_t pad,
  *  follow the pointer. Written at launch, read by start_stream. */
 static int g_kbm_pane[2] = {-1, -1};
 
+/** Store the pair and its apps as "the last session". The ids of a session still open (coop_open_*) stay with
+ *  their PC when the players swap, and end when the pair changes. */
+static void remember_session(const coop_dialog_t *dlg, const uuidstr_t *primary, const uuidstr_t *secondary) {
+    CONFIGURATION *c = app_configuration;
+    const uuidstr_t *now[2] = {primary, secondary};
+    int ids[2] = {0, 0};
+    for (int i = 0; i < 2; ++i) {
+        if (c->coop_primary_uuid != NULL && uuidstr_t_equals_s(now[i], c->coop_primary_uuid)) {
+            ids[i] = c->coop_open_primary_id;
+        } else if (c->coop_secondary_uuid != NULL && uuidstr_t_equals_s(now[i], c->coop_secondary_uuid)) {
+            ids[i] = c->coop_open_secondary_id;
+        }
+    }
+    c->coop_open_primary_id = ids[0];
+    c->coop_open_secondary_id = ids[1];
+    settings_set_string(&c->coop_primary_uuid, primary->data);
+    settings_set_string(&c->coop_secondary_uuid, secondary->data);
+    c->coop_apps_linked = dlg->apps_linked;
+    settings_set_string(&c->coop_primary_app, dlg->app_choice[dlg->primary_machine]);
+    settings_set_string(&c->coop_secondary_app, dlg->app_choice[1 - dlg->primary_machine]);
+}
+
 static void launch_session(coop_dialog_t *dlg) {
     if (!dlg->hosts_ok) {
         return;
@@ -2177,8 +2265,7 @@ static void launch_session(coop_dialog_t *dlg) {
     /* Only acknowledged external routes may become the session's configuration.
      * The normal settings flush preserves these values on clean shutdown. */
     app_configuration->coop_orientation = dlg->orientation;
-    settings_set_string(&app_configuration->coop_primary_uuid, primary->data);
-    settings_set_string(&app_configuration->coop_secondary_uuid, secondary->data);
+    remember_session(dlg, primary, secondary);
     for (size_t i = 0; i < dlg->pad_count; ++i) {
         const int gs_id = dlg->gs_id_of[i];
         if (gs_id < 0 || gs_id >= APP_GAMEPAD_SLOTS) {
@@ -2279,6 +2366,12 @@ static void start_stream(app_t *global, const uuidstr_t *primary, const uuidstr_
     SDL_strlcpy(session.secondary_uuid, secondary->data, sizeof(session.secondary_uuid));
     session.primary_app_id = primary_app_id;
     session.secondary_app_id = secondary_app_id;
+    if (!coop_app_is_pane(app_configuration->coop_primary_app)) {
+        SDL_strlcpy(session.primary_app, app_configuration->coop_primary_app, sizeof(session.primary_app));
+    }
+    if (!coop_app_is_pane(app_configuration->coop_secondary_app)) {
+        SDL_strlcpy(session.secondary_app, app_configuration->coop_secondary_app, sizeof(session.secondary_app));
+    }
     session.orientation = orientation;
     /* THE CODEC PATH IS DECIDED HERE AND NOWHERE ELSE. Snapshotted into the session for
      * this process, and published into the environment for the secondary -- which is
@@ -2336,7 +2429,9 @@ static void start_stream(app_t *global, const uuidstr_t *primary, const uuidstr_
     setenv("COOP_PIN_WOKEN", pin_autoentry_was_woken(secondary) ? "1" : "0", 1);
     setenv("COOP_PIN_AUTOENTRY", pin_autoentry_take(secondary) ? "1" : "0", 1);
 
-    static char coop_app_name[] = COOP_SESSION_APP_NAME;
+    static char coop_app_name[COOP_APP_NAME_MAX];
+    SDL_strlcpy(coop_app_name, session.primary_app[0] != '\0' ? session.primary_app : COOP_SESSION_APP_NAME,
+                sizeof(coop_app_name));
     streaming_scene_arg_t args = {
             .global = global,
             .uuid = *primary,
@@ -2386,7 +2481,11 @@ static void start_local_pane_stream(app_t *global, const uuidstr_t *remote, int 
                      "stream, to the other PC (app id %d)",
                      local_first ? (vertical ? "left" : "top") : (vertical ? "right" : "bottom"), remote_app_id);
 
-    static char coop_app_name[] = COOP_SESSION_APP_NAME;
+    /* local_first: this PC is player 1, so the other one is the secondary. */
+    const char *remote_app = local_first ? app_configuration->coop_secondary_app : app_configuration->coop_primary_app;
+    static char coop_app_name[COOP_APP_NAME_MAX];
+    SDL_strlcpy(coop_app_name, coop_app_is_pane(remote_app) ? COOP_SESSION_APP_NAME : remote_app,
+                sizeof(coop_app_name));
     streaming_scene_arg_t args = {
             .global = global,
             .uuid = *remote,
@@ -2402,6 +2501,8 @@ static void start_local_pane_stream(app_t *global, const uuidstr_t *remote, int 
  *  session the pairing calls for. Every co-op launch -- dialog, busy-quit, relaunch -- ends here. */
 static void launch_resolved(app_t *global, const uuidstr_t *primary, const uuidstr_t *secondary,
                             int primary_app_id, int secondary_app_id, int orientation, int lp_side) {
+    app_configuration->coop_open_primary_id = lp_side == 0 ? 0 : primary_app_id;
+    app_configuration->coop_open_secondary_id = lp_side == 1 ? 0 : secondary_app_id;
     if (lp_side >= 0) {
         start_local_pane_stream(global, lp_side == 0 ? secondary : primary,
                                 lp_side == 0 ? secondary_app_id : primary_app_id, orientation, lp_side == 0);
@@ -2438,7 +2539,10 @@ static void coop_relaunch_resolution_done(coop_app_resolution_t *resolution, boo
         const char *who = failed_host >= 0 && failed_host < 2
                           ? resolution->host_name[failed_host] : locstr("One PC");
         char message[512];
-        if (code == 0) {
+        if (code == 0 && failed_host >= 0 && failed_host < 2 && !coop_app_is_pane(resolution->app_name[failed_host])) {
+            snprintf(message, sizeof(message), locstr("%s no longer has \"%s\". Start co-op again and choose "
+                                                      "another app."), who, resolution->app_name[failed_host]);
+        } else if (code == 0) {
             snprintf(message, sizeof(message),
                      locstr("%s no longer has an application named exactly '%s'. Add it in "
                             "Umbra or Sunshine, then start co-op again."),
@@ -2665,6 +2769,15 @@ static void dialog_deleted_cb(lv_event_t *e) {
     /* The wake timer holds dlg. Closing the dialog mid-wake (BACK, or the launch it
      * finished with) would otherwise leave it firing into freed memory. */
     wake_stop(dlg);
+    if (dlg->picker != NULL) {
+        lv_obj_t *picker = dlg->picker;
+        lv_obj_remove_event_cb(picker, picker_deleted_cb);
+        lv_obj_clean(lv_msgbox_get_content(picker));    /* its rows point at dlg */
+        dlg->picker = NULL;
+        lv_msgbox_close_async(picker);
+    }
+    apps_unload(dlg, 0);
+    apps_unload(dlg, 1);
     if (dlg->app_resolution != NULL) {
         coop_app_resolution_destroy(dlg->app_resolution);
         dlg->app_resolution = NULL;
@@ -2774,6 +2887,368 @@ static lv_obj_t *focusable_row(lv_obj_t *parent, lv_group_t *group, coop_dialog_
     return row;
 }
 
+/* ---------------------------------------------------------------- the apps */
+
+/** The machine whose side runs on this PC without a stream: nothing is launched there, so there is no app to
+ *  choose for it. -1 = none. */
+static int apps_local_machine(const coop_dialog_t *dlg) {
+    return local_pane_side_for(&dlg->machine_uuid[0], &dlg->machine_uuid[1]);
+}
+
+static const apploader_item_t *apps_find(const apploader_list_t *list, const char *name) {
+    for (size_t i = 0; list != NULL && i < list->count; ++i) {
+        if (coop_app_same_name(list->items[i].base.name, name)) {
+            return &list->items[i];
+        }
+    }
+    return NULL;
+}
+
+static void refresh_apps(coop_dialog_t *dlg) {
+    if (dlg->app_row == NULL) {
+        return;
+    }
+    const int local = apps_local_machine(dlg);
+    /* The cursor shows only while the row has the focus: filled all the time, this row and Computers both looked
+     * selected (seen on the TV, 2026-12-24). */
+    lv_label_set_text(dlg->app_link_text, local >= 0 ? "" : dlg->apps_linked ? locstr("Same on both PCs")
+                                                                             : locstr("Separate per PC"));
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *obj = i == 0 ? dlg->app_link : dlg->app_card[i - 1];
+        lv_obj_t *text = i == 0 ? dlg->app_link_text : dlg->app_name[i - 1];
+        const bool on_cursor = dlg->app_focused && i == dlg->app_cursor;
+        lv_obj_set_style_bg_color(obj, lv_palette_main(LV_PALETTE_BLUE), 0);
+        lv_obj_set_style_bg_opa(obj, on_cursor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        if (on_cursor) {
+            lv_obj_set_style_text_color(text, lv_color_black(), 0);
+        } else {
+            lv_obj_remove_local_style_prop(text, LV_STYLE_TEXT_COLOR, 0);
+        }
+    }
+    for (int m = 0; m < 2; ++m) {
+        lv_obj_set_style_opa(dlg->app_card[m], m == local ? LV_OPA_50 : LV_OPA_COVER, 0);
+        if (m == local) {
+            lv_label_set_text(dlg->app_name[m], locstr("Start it yourself on this PC"));
+        } else if (coop_app_is_pane(dlg->app_choice[m])) {
+            lv_label_set_text(dlg->app_name[m], locstr("Co-op desktop"));
+        } else if (dlg->apps[m].list != NULL && apps_find(dlg->apps[m].list, dlg->app_choice[m]) == NULL) {
+            lv_label_set_text_fmt(dlg->app_name[m], locstr("%s (not on this PC)"), dlg->app_choice[m]);
+        } else {
+            lv_label_set_text(dlg->app_name[m], dlg->app_choice[m]);
+        }
+    }
+}
+
+/* ---- the picker */
+
+static void picker_choose_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    /* The first row is the desktop; it carries the row's own address as its mark. */
+    const char *name = lv_obj_get_user_data(btn) != NULL ? "" : lv_list_get_btn_text(lv_obj_get_parent(btn), btn);
+    for (int m = 0; m < 2; ++m) {
+        if (dlg->picker_machine < 0 || dlg->picker_machine == m) {
+            SDL_strlcpy(dlg->app_choice[m], name, sizeof(dlg->app_choice[m]));
+        }
+    }
+    refresh_apps(dlg);
+    lv_msgbox_close_async(dlg->picker);
+}
+
+static void picker_cancel_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    if (dlg->picker != NULL) {
+        lv_msgbox_close_async(dlg->picker);
+    }
+}
+
+static void picker_deleted_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    dlg->picker = NULL;
+}
+
+static void picker_key_cb(lv_event_t *e) {
+    lv_group_t *group = lv_obj_get_group(lv_event_get_current_target(e));
+    const uint32_t key = lv_event_get_key(e);
+    if (key == LV_KEY_UP) {
+        lv_group_focus_prev(group);
+    } else if (key == LV_KEY_DOWN) {
+        lv_group_focus_next(group);
+    }
+}
+
+/** Umbra's own entries that are no app to play: Remote Input has no picture, and Remote Monitor starts only from a
+ *  client made for it. */
+static bool app_is_tool(const char *name) {
+    return strcmp(name, "Remote Input") == 0 || strcmp(name, "Remote Monitor") == 0;
+}
+
+static lv_obj_t *picker_add(coop_dialog_t *dlg, lv_obj_t *content, const char *text, lv_event_cb_t cb) {
+    lv_obj_t *btn = lv_list_add_btn(content, NULL, text);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_SHORT_CLICKED, dlg);
+    lv_obj_add_event_cb(btn, picker_key_cb, LV_EVENT_KEY, dlg);
+    lv_obj_add_event_cb(btn, picker_cancel_cb, LV_EVENT_CANCEL, dlg);
+    return btn;
+}
+
+/** (Re)build the open picker from the lists there are. Called again as each list arrives. */
+static void picker_fill(coop_dialog_t *dlg) {
+    if (dlg->picker == NULL) {
+        return;
+    }
+    lv_obj_t *content = lv_msgbox_get_content(dlg->picker);
+    lv_obj_clean(content);
+    const int a = dlg->picker_machine < 0 ? 0 : dlg->picker_machine;
+    const int b = dlg->picker_machine < 0 ? 1 : a;
+    const char *current = dlg->app_choice[a];
+
+    lv_obj_t *focus = picker_add(dlg, content, locstr("Co-op desktop (start a game there)"), picker_choose_cb);
+    lv_obj_set_user_data(focus, focus);
+
+    const apploader_list_t *list = dlg->apps[a].list, *other = dlg->apps[b].list;
+    int shown = 0;
+    for (size_t i = 0; list != NULL && other != NULL && i < list->count; ++i) {
+        const apploader_item_t *item = &list->items[i];
+        const char *name = item->base.name;
+        if (name == NULL || item->hidden || coop_app_is_pane(name) || app_is_tool(name) || SDL_strlen(name) >= COOP_APP_NAME_MAX) {
+            continue;
+        }
+        if (a != b) {
+            const apploader_item_t *match = apps_find(other, name);
+            if (match == NULL || match->hidden) {
+                continue;
+            }
+        }
+        lv_obj_t *btn = picker_add(dlg, content, name, picker_choose_cb);
+        if (!coop_app_is_pane(current) && coop_app_same_name(name, current)) {
+            focus = btn;
+        }
+        shown++;
+    }
+    if (shown == 0) {
+        lv_obj_t *note = dialog_label(content, NULL);
+        lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(note, LV_PCT(100));
+        const int failed = dlg->apps[a].failed ? a : dlg->apps[b].failed ? b : -1;
+        if (failed >= 0) {
+            lv_label_set_text_fmt(note, locstr("Could not load the app list from %s. It may be asleep: wake it, then "
+                                               "open this again."), dlg->machine_name[failed]);
+        } else if (list == NULL || other == NULL) {
+            lv_label_set_text(note, locstr("Loading apps..."));
+        } else if (a != b) {
+            lv_label_set_text(note, locstr("No app is on both PCs. Choose \"Separate per PC\" to open a different "
+                                           "app on each."));
+        } else {
+            lv_label_set_text(note, locstr("This PC has no other apps."));
+        }
+    }
+    picker_add(dlg, content, locstr("Cancel"), picker_cancel_cb);
+    lv_group_focus_obj(focus);
+    lv_obj_scroll_to_view(focus, LV_ANIM_OFF);
+}
+
+static void picker_open(coop_dialog_t *dlg, int machine) {
+    if (dlg->picker != NULL) {
+        return;
+    }
+    dlg->picker_machine = machine;
+    for (int m = 0; m < 2; ++m) {
+        if ((machine < 0 || machine == m) && dlg->apps[m].list == NULL && dlg->apps[m].failed) {
+            apps_load(dlg, m);              /* it may have been woken since */
+        }
+    }
+    char title[128];
+    if (machine < 0) {
+        SDL_snprintf(title, sizeof(title), "%s", locstr("App for both PCs"));
+    } else {
+        SDL_snprintf(title, sizeof(title), locstr("App for %s"), dlg->machine_name[machine]);
+    }
+    dlg->picker = lv_msgbox_create(NULL, title, NULL, NULL, false);
+    lv_obj_add_event_cb(dlg->picker, picker_deleted_cb, LV_EVENT_DELETE, dlg);
+    lv_obj_set_style_max_height(dlg->picker, LV_PCT(80), 0);
+    lv_obj_set_flex_flow(lv_msgbox_get_content(dlg->picker), LV_FLEX_FLOW_COLUMN);
+    picker_fill(dlg);
+    lv_obj_center(dlg->picker);
+}
+
+/* ---- the lists */
+
+static void apps_loaded_cb(apploader_list_t *list, void *userdata) {
+    coop_dialog_t *dlg = *(coop_dialog_t **) userdata;
+    const int m = userdata == (void *) &dlg->apps[1] ? 1 : 0;
+    apploader_list_free(dlg->apps[m].list);
+    dlg->apps[m].list = list;
+    dlg->apps[m].failed = false;
+    refresh_apps(dlg);
+    picker_fill(dlg);
+}
+
+static void apps_failed_cb(int code, const char *error, void *userdata) {
+    coop_dialog_t *dlg = *(coop_dialog_t **) userdata;
+    const int m = userdata == (void *) &dlg->apps[1] ? 1 : 0;
+    commons_log_info("COOP", "no app list from %s for the app choice (%d %s)", dlg->machine_name[m], code,
+                     error != NULL ? error : "");
+    dlg->apps[m].failed = true;
+    picker_fill(dlg);
+}
+
+static void apps_unload(coop_dialog_t *dlg, int m) {
+    if (dlg->apps[m].loader != NULL) {
+        /* As in coop_app_resolution_destroy(): cancel only what is really in flight. */
+        if (apploader_state(dlg->apps[m].loader) == APPLOADER_STATE_LOADING) {
+            apploader_cancel(dlg->apps[m].loader);
+        }
+        apploader_destroy(dlg->apps[m].loader);
+        dlg->apps[m].loader = NULL;
+    }
+    apploader_list_free(dlg->apps[m].list);
+    dlg->apps[m].list = NULL;
+    dlg->apps[m].failed = false;
+}
+
+static void apps_load(coop_dialog_t *dlg, int m) {
+    apps_unload(dlg, m);
+    if (uuidstr_is_empty(&dlg->machine_uuid[m]) || m == apps_local_machine(dlg)) {
+        return;
+    }
+    static const apploader_cb_t callbacks = {.data = apps_loaded_cb, .error = apps_failed_cb};
+    dlg->apps[m].dlg = dlg;
+    dlg->apps[m].loader = apploader_create(dlg->global, &dlg->machine_uuid[m], &callbacks, &dlg->apps[m]);
+    if (dlg->apps[m].loader != NULL) {
+        apploader_load(dlg->apps[m].loader);
+    }
+}
+
+/* ---- input */
+
+static void app_act(coop_dialog_t *dlg, int cursor) {
+    const int local = apps_local_machine(dlg);
+    dlg->app_cursor = cursor;
+    if (cursor == 0) {
+        if (local < 0) {
+            dlg->apps_linked = !dlg->apps_linked;
+            if (dlg->apps_linked) {
+                /* Player 1's app becomes both PCs', unless the other PC is known not to have it. */
+                const int from = dlg->primary_machine, to = 1 - from;
+                if (!coop_app_is_pane(dlg->app_choice[from]) && dlg->apps[to].list != NULL &&
+                    apps_find(dlg->apps[to].list, dlg->app_choice[from]) == NULL) {
+                    dlg->app_choice[from][0] = '\0';
+                }
+                SDL_strlcpy(dlg->app_choice[to], dlg->app_choice[from], sizeof(dlg->app_choice[to]));
+            }
+        }
+        refresh_apps(dlg);
+        return;
+    }
+    refresh_apps(dlg);
+    const int machine = cursor - 1;
+    if (machine != local) {
+        picker_open(dlg, dlg->apps_linked && local < 0 ? -1 : machine);
+    }
+}
+
+static void app_focus_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    /* From the event, not the group: DEFOCUSED is sent before the group moves on. */
+    dlg->app_focused = lv_event_get_code(e) == LV_EVENT_FOCUSED;
+    refresh_apps(dlg);
+}
+
+static void app_key_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    const uint32_t key = lv_event_get_key(e);
+    if (!section_has_focus(dlg->app_row)) {
+        return;
+    }
+    if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT) {
+        const int next = dlg->app_cursor + (key == LV_KEY_LEFT ? -1 : 1);
+        if (next >= 0 && next <= 2) {
+            dlg->app_cursor = next;
+            refresh_apps(dlg);
+        }
+    } else if (key == LV_KEY_UP) {
+        lv_group_focus_prev(lv_obj_get_group(dlg->app_row));
+    } else if (key == LV_KEY_DOWN) {
+        lv_group_focus_next(lv_obj_get_group(dlg->app_row));
+    }
+}
+
+/** OK acts on release, never on the key press: the press would open the picker and its release would then
+ *  choose the picker's first row. */
+static void app_click_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    section_click_focus(dlg->app_row);
+    if (!click_from_pointer()) {
+        app_act(dlg, dlg->app_cursor);
+    }
+}
+
+static void app_part_click_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    lv_obj_t *part = lv_event_get_current_target(e);
+    section_click_focus(dlg->app_row);
+    app_act(dlg, part == dlg->app_link ? 0 : part == dlg->app_card[0] ? 1 : 2);
+}
+
+/** The last session's apps, for the PCs that were in it. */
+static void apps_choice_init(coop_dialog_t *dlg) {
+    const CONFIGURATION *c = app_configuration;
+    dlg->apps_linked = c->coop_apps_linked;
+    dlg->app_cursor = 1;
+    for (int m = 0; m < 2; ++m) {
+        const char *name = "";
+        if (c->coop_primary_uuid != NULL && uuidstr_t_equals_s(&dlg->machine_uuid[m], c->coop_primary_uuid)) {
+            name = c->coop_primary_app;
+        } else if (c->coop_secondary_uuid != NULL &&
+                   uuidstr_t_equals_s(&dlg->machine_uuid[m], c->coop_secondary_uuid)) {
+            name = c->coop_secondary_app;
+        }
+        SDL_strlcpy(dlg->app_choice[m], name != NULL ? name : "", sizeof(dlg->app_choice[m]));
+    }
+    if (dlg->apps_linked && !coop_app_same_name(dlg->app_choice[0], dlg->app_choice[1])) {
+        /* Another pair than last time: nothing says the new PC has the old pair's game. */
+        dlg->app_choice[0][0] = dlg->app_choice[1][0] = '\0';
+    }
+}
+
+static void build_app_row(coop_dialog_t *dlg, lv_obj_t *content, lv_group_t *group) {
+    dlg->app_row = focusable_row(content, group, dlg);
+    lv_obj_add_event_cb(dlg->app_row, app_key_cb, LV_EVENT_KEY, dlg);
+    lv_obj_add_event_cb(dlg->app_row, app_focus_cb, LV_EVENT_FOCUSED, dlg);
+    lv_obj_add_event_cb(dlg->app_row, app_focus_cb, LV_EVENT_DEFOCUSED, dlg);
+    lv_obj_add_event_cb(dlg->app_row, app_click_cb, LV_EVENT_SHORT_CLICKED, dlg);
+    lv_obj_add_event_cb(dlg->app_row, accept_all_cb, LV_EVENT_LONG_PRESSED, dlg);
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *part = lv_obj_create(dlg->app_row);
+        lv_obj_remove_style_all(part);
+        lv_obj_set_size(part, i == 0 ? LV_PCT(SECTION_LABEL_PCT) : LV_PCT(SECTION_COL_PCT), LV_SIZE_CONTENT);
+        lv_obj_clear_flag(part, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_flex_flow(part, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_radius(part, lv_dpx(4), 0);
+        if (i == 0) {
+            dialog_label(part, locstr("App"));
+        } else {
+            lv_obj_set_style_pad_all(part, lv_dpx(4), 0);
+            lv_obj_set_style_border_width(part, lv_dpx(1), 0);
+            lv_obj_set_style_border_color(part, lv_palette_main(LV_PALETTE_GREY), 0);
+        }
+        lv_obj_t *text = dialog_label(part, NULL);
+        lv_label_set_long_mode(text, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(text, LV_PCT(100));
+        lv_obj_add_flag(part, LV_OBJ_FLAG_CLICKABLE);
+        ui_hover_mark(part);
+        lv_obj_add_event_cb(part, app_part_click_cb, LV_EVENT_SHORT_CLICKED, dlg);
+        if (i == 0) {
+            dlg->app_link = part;
+            dlg->app_link_text = text;
+        } else {
+            dlg->app_card[i - 1] = part;
+            dlg->app_name[i - 1] = text;
+        }
+    }
+}
+
 /**
  * THE LINE AT THE TOP OF THE POPUP THAT SAYS WHAT THIS PAIRING WILL ACTUALLY DO.
  *
@@ -2856,9 +3331,9 @@ static void build_mode_banner(coop_dialog_t *dlg, lv_obj_t *content) {
 
     for (int i = 0; i < 2; ++i) {
         /* UNTESTED IS NOT UNSUPPORTED, and the wording keeps them apart. Co-op has only
-         * ever run on NVIDIA and AMD in this project; anything else is a first. */
+         * ever run on NVIDIA, AMD and (since 2026-12-23) Intel in this project; anything else is a first. */
         if (dlg->machine_vendor_known[i] && dlg->machine_vendor[i] != COOP_GPU_NVIDIA &&
-            dlg->machine_vendor[i] != COOP_GPU_AMD) {
+            dlg->machine_vendor[i] != COOP_GPU_AMD && dlg->machine_vendor[i] != COOP_GPU_INTEL) {
             if (w > 0) { BANNER_APPEND("\n"); }
             BANNER_APPEND(locstr("%s reports an %s GPU. Co-op has never been tested on %s "
                                  "hardware -- treat anything you see as new."),
@@ -2876,7 +3351,7 @@ static void build_mode_banner(coop_dialog_t *dlg, lv_obj_t *content) {
                                    "selection needs both GPU types; this session currently uses HEVC core."));
 #else
         BANNER_APPEND("%s", locstr("GPU detection needs Umbra on both PCs; without it this session uses "
-                                   "each PC's own encoder. If either PC has an AMD card, set Settings > "
+                                   "each PC's own encoder. If either PC has an AMD or Intel card, set Settings > "
                                    "Co-op > Encoder to the GPU HEVC encoder on both PCs."));
 #endif
     }
@@ -3116,6 +3591,9 @@ void coop_dialog_open(launcher_fragment_t *launcher) {
         lv_obj_set_style_text_opa(none, LV_OPA_70, 0);
     }
 
+    /* --- the apps ---------------------------------------------------------- */
+    build_app_row(dlg, content, group);
+
     /* --- orientation ------------------------------------------------------- */
     dlg->orient_row = focusable_row(content, group, dlg);
     row_heading(dlg->orient_row, locstr("Display orientation"));
@@ -3204,6 +3682,10 @@ void coop_dialog_open(launcher_fragment_t *launcher) {
     refresh_pads(dlg);
     refresh_orientation(dlg);
     refresh_roles(dlg);
+    apps_choice_init(dlg);
+    apps_load(dlg, 0);
+    apps_load(dlg, 1);
+    refresh_apps(dlg);
     /* ASK ABOUT ANY UNKNOWN GPU NOW, BEFORE THE USER CAN PRESS START. The banner one row above
      * describes what this pairing will do, and until the question is answered it can only say
      * "detection unavailable" -- which is a worse thing to show someone than a question with

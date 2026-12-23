@@ -57,6 +57,10 @@ static void item_longpress_cb(lv_event_t *event);
 
 static void launcher_launch_game(apps_fragment_t *controller, const apploader_item_t *app);
 
+/** Is @p app_id, running on this PC, what the last co-op session started there and left open? 0 / 1 = as the
+ *  primary's / the secondary's app, -1 = no. */
+static int coop_open_side(const uuidstr_t *uuid, int app_id);
+
 /** The context menu's "host monitor off" start (app_settings.h host_monitor_mode); a marker, never called. */
 static void launcher_launch_game_monitor_off(apps_fragment_t *controller, const apploader_item_t *app);
 
@@ -864,7 +868,9 @@ static void launcher_launch_game(apps_fragment_t *controller, const apploader_it
      * shown while co-op runs on this PC (apps_hide_idle_coop_pane); resuming it alone would stream a
      * single pane. The last pair is relaunched on BOTH hosts (each resumes its paused pane); without
      * a remembered pair the co-op screen opens instead. The scripted harness (payload) is exempt. */
-    if (app->base.name != NULL && strcmp(app->base.name, COOP_SESSION_APP_NAME) == 0 &&
+    /* The same for a game co-op started here and left running (coop_open_side). */
+    if (((app->base.name != NULL && strcmp(app->base.name, COOP_SESSION_APP_NAME) == 0) ||
+         (resume && coop_open_side(&controller->uuid, app->base.id) >= 0)) &&
         !(controller->def_app_from_payload && app_launch_coop_requested())) {
         /* Consumed here too: a payload that named the pane without asking for co-op must not leave
          * the flag standing for the next, ordinary tile (the 08-12 black-screen leak below). */
@@ -925,6 +931,16 @@ static void launcher_launch_game(apps_fragment_t *controller, const apploader_it
     if (!payload_wants_coop) {
         app_launch_set_coop_requested(false);
         coop_session_clear();
+        /* An ordinary stream from either PC of the last co-op session: what runs there is no longer co-op's. */
+        uuidstr_t mine = controller->uuid;
+        if (app_configuration != NULL &&
+            ((app_configuration->coop_primary_uuid != NULL &&
+              uuidstr_t_equals_s(&mine, app_configuration->coop_primary_uuid)) ||
+             (app_configuration->coop_secondary_uuid != NULL &&
+              uuidstr_t_equals_s(&mine, app_configuration->coop_secondary_uuid)))) {
+            app_configuration->coop_open_primary_id = 0;
+            app_configuration->coop_open_secondary_id = 0;
+        }
     }
     /* A co-op session with this PC's side run locally is never started from here (coop.dialog.c starts its one
      * stream itself), so whatever this launches is not one: the state of the last such session ends here. */
@@ -957,17 +973,38 @@ static void launcher_toggle_hidden(apps_fragment_t *controller, const apploader_
  * that PC and left the other paused with no partner to resume with -- the user had to stop it again from
  * the other PC's list. Every other PC whose running app is the Co-op Pane is quit too; their results come
  * back through quitgame_cb, which ignores any PC but the one on screen. */
+static int coop_open_side(const uuidstr_t *uuid, int app_id) {
+    const CONFIGURATION *c = app_configuration;
+    if (c == NULL || app_id == 0) {
+        return -1;
+    }
+    if (app_id == c->coop_open_primary_id && c->coop_primary_uuid != NULL &&
+        uuidstr_t_equals_s(uuid, c->coop_primary_uuid)) {
+        return 0;
+    }
+    if (app_id == c->coop_open_secondary_id && c->coop_secondary_uuid != NULL &&
+        uuidstr_t_equals_s(uuid, c->coop_secondary_uuid)) {
+        return 1;
+    }
+    return -1;
+}
+
 static void launcher_quit_coop_peers(const apps_fragment_t *controller, int app_id) {
     const int coop_id = app_configuration != NULL && app_configuration->coop_app_id > 0
                         ? app_configuration->coop_app_id : COOP_APP_ID_DEFAULT;
-    if (app_id == 0 || app_id != coop_id) {
+    const int side = coop_open_side(&controller->uuid, app_id);
+    if (app_id == 0 || (app_id != coop_id && side < 0)) {
         return;
     }
+    const int peer_app = side == 0 ? app_configuration->coop_open_secondary_id
+                       : side == 1 ? app_configuration->coop_open_primary_id : 0;
     for (const pclist_t *cur = pcmanager_servers(pcmanager); cur != NULL; cur = cur->next) {
         if (cur->server == NULL || uuidstr_t_equals_t(&cur->id, &controller->uuid)) {
             continue;
         }
-        if (cur->server->currentGame != coop_id) {
+        if ((app_id != coop_id || cur->server->currentGame != coop_id) &&
+            (peer_app == 0 || cur->server->currentGame != peer_app ||
+             coop_open_side(&cur->id, peer_app) != 1 - side)) {
             continue;
         }
         commons_log_info("Launcher", "Stop streaming on the Co-op Pane: also quitting it on %s",

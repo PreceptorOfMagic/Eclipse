@@ -21,6 +21,12 @@ struct GS_CLIENT_T {
      * tuning, =0 without (an Umbra host treats a MISSING argument as "tuning if it is the co-op pane"). */
     bool umbra_coop;
     bool umbra_coop_tuning;
+    /* gs_set_stream_volume: umbraVolume when volume_set, umbraAppVolumes when not empty. */
+    bool volume_set;
+    int volume;
+    char program_volumes[640];
+    /* gs_set_virtual_display: virtualDisplay=1 on /launch and /resume. */
+    bool virtual_display;
     /* Umbra (gs_set_host_monitor_off): umbraMonitorOff=1 on /launch and /resume. */
     bool umbra_monitor_off;
     /* Umbra wired pin (gs_set_wired_pin): empty = not asked for. */

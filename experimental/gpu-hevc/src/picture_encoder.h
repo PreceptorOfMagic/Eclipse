@@ -19,13 +19,19 @@ static void addKernel(Device& d,const char* name) {
 static void addProgram(Device& d,cl_device_id id,const std::vector<uint8_t>& source,const std::string& options,
                        std::initializer_list<std::pair<const char*,const char*>> kernels) {
     cl_int e;const char* p=reinterpret_cast<const char*>(source.data());size_t n=source.size();
-    cl_program program=d.cl.clCreateProgramWithSource(d.context,1,&p,&n,&e);check(e,"residual program");
-    e=d.cl.clBuildProgram(program,1,&id,options.c_str(),nullptr,nullptr);
+    const auto cached=programCacheFile(d.cl,id,source,options);
+    cl_program program=loadCachedProgram(d.cl,d.context,id,cached,options);
+    const bool compile=program==nullptr;e=CL_SUCCESS;
+    if(compile) {
+        program=d.cl.clCreateProgramWithSource(d.context,1,&p,&n,&e);check(e,"residual program");
+        e=d.cl.clBuildProgram(program,1,&id,options.c_str(),nullptr,nullptr);
+    }
     if(e) {
         size_t bytes=0;d.cl.clGetProgramBuildInfo(program,id,CL_PROGRAM_BUILD_LOG,0,nullptr,&bytes);
         std::vector<char> log(bytes+1);d.cl.clGetProgramBuildInfo(program,id,CL_PROGRAM_BUILD_LOG,bytes,log.data(),nullptr);
         std::cerr<<log.data();d.cl.clReleaseProgram(program);check(e,"frame residual build");
     }
+    if(compile)saveCachedProgram(d.cl,program,cached);
     for(const auto& entry:kernels){
         cl_kernel k=d.cl.clCreateKernel(program,entry.second,&e);
         if(e){d.cl.clReleaseProgram(program);check(e,entry.second);}

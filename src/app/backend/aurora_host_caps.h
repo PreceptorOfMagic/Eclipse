@@ -38,9 +38,17 @@ bool aurora_apollo_on_host(const uuidstr_t *uuid);
 /** Bit 4: Umbra switches its physical monitor(s) off for a stream on request (umbraMonitorOff,
  *  app_settings.h host_monitor_mode). */
 #define UMBRA_CAP_MONITOR_OFF 0x10
+/** Bit 5: the GPU HEVC co-op encoder of bit 3 also opens on Intel GPUs. Mirrored in coop_stream_mode.c. */
+#define UMBRA_CAP_GPU_HEVC_INTEL 0x20
+/** Bit 6: Umbra sets this PC's volume and its programs' mixer levels for a stream (umbraVolume, umbraAppVolumes)
+ *  and lists those programs (/umbravolume). */
+#define UMBRA_CAP_STREAM_VOLUME 0x40
 
 /** Can THIS host switch its physical monitor off for a stream (UmbraCaps bit 4), and is it not this PC? */
 bool umbra_monitor_off_on_host(const uuidstr_t *uuid);
+
+/** Can THIS host set its volume for a stream (UmbraCaps bit 6)? */
+bool umbra_stream_volume_on_host(const uuidstr_t *uuid);
 
 /** Can THIS host keep a client's stream on the client's wired card (Umbra, serverinfo UmbraCaps bit 0)? */
 bool umbra_wired_pin_on_host(const uuidstr_t *uuid);

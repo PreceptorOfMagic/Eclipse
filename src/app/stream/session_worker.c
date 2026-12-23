@@ -94,6 +94,36 @@ static void session_log_start(const session_t *session, const SERVER_DATA *serve
                      session->config.local_audio ? "yes" : "no", session->config.sops ? "yes" : "no");
 }
 
+/** This PC's stream volumes (backend/types.h stream_volume_t), for a host that can set them. Never for the PC this
+ *  runs on: its speakers are the ones being listened to. */
+static void apply_stream_volume(GS_CLIENT client, const SERVER_DATA *server) {
+    uuidstr_t id;
+    uuidstr_fromstr(&id, server->uuid);
+    const pclist_t *node = pcmanager_node(pcmanager, &id);
+    if (node == NULL || (server->umbraCaps & UMBRA_CAP_STREAM_VOLUME) == 0 ||
+        local_host_is_this_pc(server->serverInfo.address)) {
+        return;
+    }
+    char programs[640] = "";
+    size_t used = 0;
+    for (int i = 0; i < node->volume.program_count; ++i) {
+        char item[STREAM_VOLUME_NAME_MAX + 8];
+        const int n = snprintf(item, sizeof(item), "%s%s:%d", used > 0 ? "|" : "", node->volume.programs[i].name,
+                               node->volume.programs[i].level);
+        if (n <= 0 || used + (size_t) n >= sizeof(programs)) {
+            commons_log_warn("Session", "Stream volume: no room for %s", node->volume.programs[i].name);
+            continue;
+        }
+        memcpy(programs + used, item, (size_t) n + 1);
+        used += (size_t) n;
+    }
+    const int pc = stream_volume_get(&node->volume, "");
+    gs_set_stream_volume(client, pc, programs);
+    if (pc >= 0 || used > 0) {
+        commons_log_info("Session", "Stream volume asked for: PC %d%% (-1 = unchanged), programs [%s]", pc, programs);
+    }
+}
+
 /* THE HOST'S SIDE OF THE STORY (Umbra /umbralog): the encoder, capture, audio and display lines that explain a
  * failure are only in the host's log -- e.g. 2026-09-29 "hevc_amf: dynamic range not supported" behind a TV's
  * "no video traffic". Fetched into the kept log at the end of every stream, so the one file a user sends has it. */
@@ -202,6 +232,11 @@ int session_worker(session_t *session) {
      * is not the same -- Umbra's source (nvhttp.cpp resolve_coop_flag) gives a launch of its co-op pane the
      * co-op tuning when the argument is absent, and takes 0 as the client's explicit "no". */
     gs_set_coop(client, app_launch_coop_requested() || app_launch_local_pane(), host_tuning);
+    /* A CHOSEN APP RUNS ON A VIRTUAL DISPLAY, like the Co-op Pane, whose own host entry asks for one. Any other app
+     * would otherwise be captured from the host's monitor, at the monitor's shape instead of this half's. */
+    gs_set_virtual_display(client, (app_launch_coop_requested() || app_launch_local_pane()) &&
+                                   !coop_app_is_pane(session->app_name));
+    apply_stream_volume(client, server);
     /* HOST MONITOR OFF (app_settings.h host_monitor_mode): only to a host that offers it (UmbraCaps bit 4), and
      * never to this PC -- its monitor is where this client's window is. */
     {

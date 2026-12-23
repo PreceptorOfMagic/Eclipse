@@ -1,7 +1,7 @@
 /*
  * Co-op path selection uses the existing host report / saved GPU mapping.
  * NVIDIA+NVIDIA retains ordinary
- * hardware HEVC. NVIDIA+AMD and AMD+AMD request the same experimental GPU
+ * hardware HEVC. Any known pair with an AMD or Intel GPU requests the same experimental GPU
  * encoder on BOTH hosts and feed the existing HEVC compositor. This selection
  * supersedes a saved legacy stream-mode preference for these known pairs.
  * Unknown/untested pairs retain HEVC; the H.264 co-op method is removed.
@@ -42,7 +42,7 @@ typedef enum {
 /** The user's co-op encoder choice (moonlight.ini `coop_encoder`). AUTO is the only value a fresh
  *  install has and the only one that is right for every pair; the other two are overrides. */
 typedef enum {
-    COOP_ENCODER_AUTO = 0,     /**< from the pair: NVIDIA+NVIDIA native, any AMD -> GPU HEVC on both */
+    COOP_ENCODER_AUTO = 0,     /**< from the pair: NVIDIA+NVIDIA native, any AMD or Intel -> GPU HEVC on both */
     COOP_ENCODER_NATIVE = 1,   /**< each PC's own hardware encoder (NVENC/AMF), whatever the pair */
     COOP_ENCODER_GPU_HEVC = 2, /**< the GPU HEVC encoder on BOTH PCs, whatever the pair */
 } coop_encoder_choice_t;
@@ -66,7 +66,7 @@ typedef struct {
     bool vendors_known;
     /** Both GPU vendors are known and differ. */
     bool mixed_vendor;
-    /** A host reports something this project has never run on (Intel, software). */
+    /** A host reports something this project has never run on (software, other makes). */
     bool untested_vendor;
     /** The plan needs the GPU HEVC encoder and a host has reported it is NOT installed
      *  (UmbraCaps bit 2 without bit 3), so that host cannot open its pane. */
@@ -116,7 +116,7 @@ typedef struct {
     /** The host ANSWERED whether it has the GPU HEVC co-op encoder: it is an Umbra build that
      *  reports UmbraCaps bit 2. False for stock hosts and older Umbra builds -- unknown, not "no". */
     bool gpu_hevc_known;
-    /** ...and its answer (UmbraCaps bit 3). Only meaningful when gpu_hevc_known. */
+    /** ...and its answer (UmbraCaps bit 3; on an Intel host also bit 5). Only meaningful when gpu_hevc_known. */
     bool gpu_hevc_installed;
 } coop_host_facts_t;
 

@@ -126,6 +126,24 @@ static unsigned coop_live_paired = 0, coop_live_fallback = 0;
 /* Set ONLY where a real peer slice is spliced in -- not where one is concealed. */
 static bool coop_first_real_splice = false;
 bool coop_composite_started(void) { return coop_first_real_splice; }
+static volatile bool coop_incompatible = false;
+bool coop_pictures_incompatible(void) { return coop_incompatible; }
+static void coop_check_compatible(const coop_poc_params_t *ours, const coop_poc_params_t *peer) {
+    if (coop_incompatible) {
+        return;
+    }
+    const char *difference = coop_poc_params_mismatch(ours, peer);
+    if (difference == NULL) {
+        return;
+    }
+    coop_incompatible = true;
+    commons_log_error("Session", "Co-op: the two PCs encode differently (%s) -- their halves cannot make one picture",
+                      difference);
+    if (diag_log != NULL) {
+        fprintf(diag_log, "[COOP] INCOMPATIBLE ENCODERS: first difference is %s\n", difference);
+        fflush(diag_log);
+    }
+}
 static bool coop_splice_test = false;
 static unsigned char *coop_splice_buf = NULL;
 static unsigned char coop_hh_nonvcl[8192];
@@ -3691,6 +3709,7 @@ int vdec_delegate_setup(int videoFormat, int width, int height, int redrawRate, 
     }
     coop_live_paired = coop_live_fallback = 0;
     coop_first_real_splice = false;
+    coop_incompatible = false;
     /* Per-session, all of it: a stale lastpeer from the previous session would be spliced
      * into the first pictures of this one, and a stale `bootstrapped` would let the
      * 1088-row SPS through again. */
@@ -4430,6 +4449,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
                     !coop_vt_peer_params.valid) {
                     coop_vt_peer_params = coop_vt_src;
                 }
+                coop_check_compatible(&coop_vt_src, &coop_vt_peer_params);
             } else {
                 coop_vt_peer_params = coop_vt_src;
             }
@@ -5141,6 +5161,9 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
                                            &coop_hh_peer_params) ||
                     !coop_hh_peer_params.valid) {
                     coop_hh_peer_params = coop_hh_src;
+                }
+                if (coop_hh_ready) {
+                    coop_check_compatible(&coop_hh_src, &coop_hh_peer_params);
                 }
             }
             /* DIVERGENCE DETECTORS -- READ ONLY, AND DELIBERATELY SO. Here because it is

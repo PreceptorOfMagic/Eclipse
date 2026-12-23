@@ -24,7 +24,9 @@ Last updated 2026-08-23.
 | AMD host, HEVC 8-bit, encoder behaviour | MEASURED (see below) |
 | **AMD host, 10-bit / HDR10** | **UNTESTED — and untestable on this rig** |
 | AMD + NVIDIA co-op | NOT YET RUN |
-| Intel QSV / VAAPI any configuration | NEVER TESTED |
+| NVIDIA + Intel co-op, Umbra's GPU HEVC encoder (HD 615, Windows 10) | MEASURED 2026-12-23: 5398 pictures joined, no errors; that GPU encodes a 4K half at about 7 fps |
+| Intel Quick Sync, single stream | NEVER TESTED |
+| AMD + Intel co-op | NEVER TESTED |
 
 ## The AMD limitation, precisely
 

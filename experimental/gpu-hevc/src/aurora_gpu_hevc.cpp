@@ -14,6 +14,11 @@ static agh_config checked(const agh_config* c) {
         throw std::runtime_error("Unsupported GPU HEVC configuration or ABI");
     return *c;
 }
+static std::filesystem::path withProgramCache(const char* kernels) {
+    std::filesystem::path directory(kernels);
+    programCacheDirectory()=directory.parent_path()/"cache";
+    return directory;
+}
 struct agh_session {
     agh_config config;
     std::filesystem::path kernelDirectory;
@@ -32,7 +37,7 @@ struct agh_session {
     bool haveFrame=false,failed=false;
     uint64_t lastFrame=0;
     std::vector<uint8_t> packet;
-    explicit agh_session(const agh_config* requested):config(checked(requested)),kernelDirectory(config.kernel_directory),
+    explicit agh_session(const agh_config* requested):config(checked(requested)),kernelDirectory(withProgramCache(config.kernel_directory)),
         sharing(cl,static_cast<ID3D11Device*>(config.d3d11_device)),
         device(cl,sharing.id,pictureProgram(kernelDirectory),true,"-cl-std=CL1.2",sharing.properties.data()),
         headers(config.width,config.height,config.bit_depth,config.hdr!=0,config.bitrate_kbps!=0,config.bitrate_kbps!=0,config.bitrate_kbps!=0),

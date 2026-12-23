@@ -662,8 +662,8 @@ int coop_secondary_run_headless(struct app_t *app) {
         }
         /* Do not assume that an Apollo app id copied from the primary identifies the
          * same entry on the peer. IDs are host-owned configuration, so a stale id can
-         * exist while naming Desktop or an unrelated game. The UI resolved the exact
-         * Co-op Pane entry on this host; verify that snapshot again immediately before
+         * exist while naming Desktop or an unrelated game. The UI resolved the chosen
+         * app on this host (the Co-op Pane, or the one COOP_APP_CHECK describes); verify that snapshot again immediately before
          * launch so a host-side edit cannot turn co-op into a recursive desktop capture. */
         char *app_id_end = NULL;
         const long requested_app_id = strtol(app_id_str, &app_id_end, 10);
@@ -671,11 +671,16 @@ int coop_secondary_run_headless(struct app_t *app) {
         const int apps_status = app_id_end != app_id_str && app_id_end != NULL && *app_id_end == '\0' &&
                                 requested_app_id > 0 && requested_app_id <= INT_MAX
                                 ? gs_applist(gs, &server, &apps) : GS_INVALID;
+        const char *app_check = getenv(COOP_APP_CHECK_ENV);
+        const uint32_t want_check = app_check != NULL ? (uint32_t) strtoul(app_check, NULL, 10) : 0;
+        char app_name[COOP_APP_NAME_MAX] = COOP_SESSION_APP_NAME;
         bool app_found = false;
         for (PAPP_LIST item = apps; item != NULL; item = item->next) {
             if (item->id == (int) requested_app_id && item->name != NULL &&
-                strcmp(item->name, COOP_SESSION_APP_NAME) == 0) {
+                (want_check != 0 ? coop_app_name_check(item->name) == want_check
+                                 : strcmp(item->name, COOP_SESSION_APP_NAME) == 0)) {
                 app_found = true;
+                snprintf(app_name, sizeof(app_name), "%s", item->name);
                 break;
             }
         }
@@ -687,8 +692,8 @@ int coop_secondary_run_headless(struct app_t *app) {
         }
         if (apps_status != GS_OK || !app_found) {
             if (log != NULL) {
-                fprintf(log, "aborting: app id %s is not the exact '%s' entry on peer (applist=%d)\n",
-                        app_id_str, COOP_SESSION_APP_NAME, apps_status);
+                fprintf(log, "aborting: app id %s is not the %s entry on peer (applist=%d)\n",
+                        app_id_str, want_check != 0 ? "chosen app's" : "'" COOP_SESSION_APP_NAME "'", apps_status);
                 fclose(log);
             }
             gs_destroy(gs);
@@ -697,7 +702,7 @@ int coop_secondary_run_headless(struct app_t *app) {
         }
         /* session_create directly: app_session_begin would re-fetch the stub node
          * from pcmanager and discard the server data we just queried. */
-        APP_LIST entry = {.name = (char *) "coop", .id = (int) requested_app_id, .hdr = 0, .next = NULL};
+        APP_LIST entry = {.name = app_name, .id = (int) requested_app_id, .hdr = 0, .next = NULL};
         app_t *a = (app_t *) app;
         a->session = session_create(a, app_configuration, &server, &entry);
         int rc = a->session != NULL ? 0 : -1;

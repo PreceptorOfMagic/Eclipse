@@ -88,6 +88,10 @@ void pcmanager_set_host_pad(pcmanager_t *manager, const uuidstr_t *uuid, const c
  *  at once. A host that reports its own encoder overrules this -- see types.h. */
 void pcmanager_set_host_gpu(pcmanager_t *manager, const uuidstr_t *uuid, int vendor);
 
+/** Set one of the host's stream volumes (types.h, stream_volume_set). NOT saved here: the caller steps through
+ *  levels, so it calls pcmanager_save_known_hosts() when it is done. */
+void pcmanager_set_host_volume(pcmanager_t *manager, const uuidstr_t *uuid, const char *program, int level);
+
 bool pcmanager_select(pcmanager_t *manager, const uuidstr_t *uuid);
 
 bool pcmanager_forget(pcmanager_t *manager, const uuidstr_t *uuid);

@@ -47,6 +47,29 @@ typedef struct padname_list_t {
     struct padname_list_t *next;
 } padname_list_t;
 
+/** A PC'S VOLUMES WHILE IT STREAMS HERE, as the user set them; Umbra applies them for the stream and then puts the
+ *  old ones back (UMBRA_CAP_STREAM_VOLUME). A PC or program with none is left alone. Persisted in hosts.ini as
+ *  `stream_volume = 80` and one `app_volume = 30 discord.exe` per program. */
+#define STREAM_VOLUME_PROGRAMS_MAX 16
+#define STREAM_VOLUME_NAME_MAX 64
+
+typedef struct stream_volume_t {
+    bool pc_set;
+    int pc;                                     /* percent */
+    int program_count;
+    struct {
+        char name[STREAM_VOLUME_NAME_MAX];      /* the executable, e.g. discord.exe */
+        int level;                              /* percent */
+    } programs[STREAM_VOLUME_PROGRAMS_MAX];
+} stream_volume_t;
+
+/** The level for @p program ("" = the PC), or -1 when it is left alone. Names ignore case, as Windows does. */
+int stream_volume_get(const stream_volume_t *volume, const char *program);
+
+/** Set it, or with a negative @p level leave it alone from now on. False when the list is full or the name is
+ *  too long. */
+bool stream_volume_set(stream_volume_t *volume, const char *program, int level);
+
 typedef struct pclist_t {
     uuidstr_t id;
     bool known, selected;
@@ -77,6 +100,7 @@ typedef struct pclist_t {
      *  the Eclipse/Umbra build is installed later, its `EncoderVendor` wins and this becomes a
      *  fallback nobody reads. Persisted in hosts.ini beside pin_code and the pad list. */
     int gpu_vendor;
+    stream_volume_t volume;
     struct pclist_t *prev;
     struct pclist_t *next;
 } pclist_t;

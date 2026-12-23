@@ -253,16 +253,17 @@ static bool parse_sps(const unsigned char *nal, size_t len, coop_poc_params_t *o
     /* Continue past the geometry so the slice header's gating flags are available. The
      * fields between here and sample_adaptive_offset are fixed-order, so they can be
      * stepped over rather than interpreted. */
-    bits_ue(&b);                         /* log2_min_transform_block_size_minus2 */
-    bits_ue(&b);                         /* log2_diff_max_min_transform_block_size */
-    bits_ue(&b);                         /* max_transform_hierarchy_depth_inter */
-    bits_ue(&b);                         /* max_transform_hierarchy_depth_intra */
+    out->log2_min_cb = log2_min_cb;
+    out->log2_min_tb = bits_ue(&b) + 2;  /* log2_min_transform_block_size_minus2 */
+    out->log2_diff_max_min_tb = bits_ue(&b);
+    out->max_th_depth_inter = bits_ue(&b);
+    out->max_th_depth_intra = bits_ue(&b);
     if (bits_u(&b, 1)) {                 /* scaling_list_enabled_flag */
         if (bits_u(&b, 1)) {             /* sps_scaling_list_data_present_flag */
             skip_scaling_list(&b);
         }
     }
-    bits_u(&b, 1);                       /* amp_enabled_flag */
+    out->amp_enabled = bits_u(&b, 1) != 0;
     out->sao_enabled = bits_u(&b, 1) != 0;
     if (bits_u(&b, 1)) {                 /* pcm_enabled_flag */
         bits_u(&b, 4); bits_u(&b, 4);
@@ -322,15 +323,16 @@ static bool parse_pps(const unsigned char *nal, size_t len, coop_poc_params_t *o
     out->num_extra_slice_header_bits = bits_u(&b, 3);
     /* Everything below is needed only by the FULL header walk. It is parsed here rather
      * than in a second pass so there is one place where PPS field order is asserted. */
-    bits_u(&b, 1);                       /* sign_data_hiding_enabled_flag */
+    out->sign_data_hiding = bits_u(&b, 1) != 0;
     out->cabac_init_present = bits_u(&b, 1) != 0;
     out->num_ref_idx_l0_default = bits_ue(&b) + 1;
     out->num_ref_idx_l1_default = bits_ue(&b) + 1;
     out->init_qp_minus26 = bits_se(&b);  /* init_qp_minus26 */
     bits_u(&b, 1);                       /* constrained_intra_pred_flag */
-    bits_u(&b, 1);                       /* transform_skip_enabled_flag */
-    if (bits_u(&b, 1)) {                 /* cu_qp_delta_enabled_flag */
-        bits_ue(&b);                     /* diff_cu_qp_delta_depth */
+    out->transform_skip = bits_u(&b, 1) != 0;
+    out->cu_qp_delta_enabled = bits_u(&b, 1) != 0;
+    if (out->cu_qp_delta_enabled) {
+        out->diff_cu_qp_delta_depth = bits_ue(&b);
     }
     bits_se(&b);                         /* pps_cb_qp_offset */
     bits_se(&b);                         /* pps_cr_qp_offset */
@@ -405,6 +407,26 @@ bool coop_poc_params_parse(const unsigned char *au, size_t len, coop_poc_params_
     }
     out->valid = have_sps && have_pps;
     return out->valid;
+}
+
+const char *coop_poc_params_mismatch(const coop_poc_params_t *a, const coop_poc_params_t *b) {
+#define SAME(field) do { if (a->field != b->field) { return #field; } } while (0)
+    SAME(chroma_format_idc);
+    SAME(log2_min_cb);
+    SAME(log2_diff_max_min_cb);
+    SAME(log2_min_tb);
+    SAME(log2_diff_max_min_tb);
+    SAME(max_th_depth_inter);
+    SAME(max_th_depth_intra);
+    SAME(amp_enabled);
+    SAME(sao_enabled);
+    SAME(sign_data_hiding);
+    SAME(transform_skip);
+    SAME(cu_qp_delta_enabled);
+    SAME(diff_cu_qp_delta_depth);
+    SAME(transquant_bypass_enabled);
+#undef SAME
+    return NULL;
 }
 
 /**

@@ -226,7 +226,15 @@ void session_interrupt(session_t *session, bool quitapp, streaming_interrupt_rea
                 streaming_error(session, reason, "Decoder reported error");
                 break;
             default:
-                streaming_error(session, reason, "Error occurred while in streaming");
+                /* KEEP A REASON THAT IS ALREADY THERE. Whoever ends a session for a reason of its own says it with
+                 * streaming_error() first, and this generic line then replaced it: every co-op start failure ("already
+                 * running another app", "refused to start the co-op app", ...) read "Error occurred while in
+                 * streaming" (2026-12-23). The text is cleared when a session starts (session_worker.c). */
+                if (streaming_errmsg[0] != '\0') {
+                    streaming_errno = reason;
+                } else {
+                    streaming_error(session, reason, "Error occurred while in streaming");
+                }
                 break;
         }
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "opencl_runtime.h"
+#include "program_cache.h"
 
 struct Trace {
     std::array<uint8_t, 160> initial, finalState;
@@ -49,8 +50,14 @@ struct Device {
             queue = cl.clCreateCommandQueue(context, id, CL_QUEUE_PROFILING_ENABLE, &error); check(error, "queue");
             const char* p = reinterpret_cast<const char*>(source.data());
             size_t n = source.size();
-            program = cl.clCreateProgramWithSource(context, 1, &p, &n, &error); check(error, "program");
-            error = cl.clBuildProgram(program, 1, &id, options.c_str(), nullptr, nullptr);
+            const auto cached = programCacheFile(cl, id, source, options);
+            program = loadCachedProgram(cl, context, id, cached, options);
+            const bool compile = program == nullptr;
+            error = CL_SUCCESS;
+            if (compile) {
+                program = cl.clCreateProgramWithSource(context, 1, &p, &n, &error); check(error, "program");
+                error = cl.clBuildProgram(program, 1, &id, options.c_str(), nullptr, nullptr);
+            }
             if (error) {
                 size_t size = 0;
                 cl.clGetProgramBuildInfo(program, id, CL_PROGRAM_BUILD_LOG, 0, nullptr, &size);
@@ -58,6 +65,7 @@ struct Device {
                 cl.clGetProgramBuildInfo(program, id, CL_PROGRAM_BUILD_LOG, size, log.data(), nullptr);
                 std::cerr << log.data() << '\n'; check(error, "kernel build");
             }
+            if (compile) saveCachedProgram(cl, program, cached);
             if (parallel) {
                 for (const char* name : {"cb_bucket_hist", "cb_bucket_prefix", "cb_bucket_totals", "cb_bucket_bases", "cb_bucket_scatter",
                         "cb_context_maps", "cb_compose", "cb_context_emit", "cb_range_maps", "cb_terms",

@@ -89,6 +89,7 @@ void pcmanager_load_known_hosts(pcmanager_t *manager) {
         node->pads = cur->pads;
         cur->pads = NULL;
         node->gpu_vendor = cur->gpu_vendor;
+        node->volume = cur->volume;
 
         if (!selected_set && cur->selected) {
             commons_log_info("PCManager", "Known host %s was selected", cur->hostname);
@@ -174,6 +175,15 @@ void pcmanager_save_known_hosts(pcmanager_t *manager) {
         if (cur->gpu_vendor != COOP_GPU_UNKNOWN) {
             ini_write_string(fp, "gpu", coop_gpu_vendor_token(cur->gpu_vendor));
         }
+        if (cur->volume.pc_set) {
+            ini_write_int(fp, "stream_volume", cur->volume.pc);
+        }
+        for (int i = 0; i < cur->volume.program_count; ++i) {
+            char level_name[STREAM_VOLUME_NAME_MAX + 8];
+            snprintf(level_name, sizeof(level_name), "%d %s", cur->volume.programs[i].level,
+                     cur->volume.programs[i].name);
+            ini_write_string(fp, "app_volume", level_name);
+        }
         if (cur->pads) {
             ini_write_comment(fp, " controllers that default to this host in co-op");
             for (padname_list_t *padcur = cur->pads; padcur; padcur = padcur->next) {
@@ -238,6 +248,13 @@ static int known_hosts_handle(known_host_t **list, const char *section, const ch
         host->hidden = appid_list_append(host->hidden, id_item);
     } else if (INI_NAME_MATCH("gpu")) {
         host->gpu_vendor = coop_gpu_vendor_parse(value);
+    } else if (INI_NAME_MATCH("stream_volume")) {
+        stream_volume_set(&host->volume, "", SDL_atoi(value));
+    } else if (INI_NAME_MATCH("app_volume")) {
+        const char *program = SDL_strchr(value, ' ');
+        if (program != NULL && program[1] != '\0') {
+            stream_volume_set(&host->volume, program + 1, SDL_atoi(value));
+        }
     } else if (INI_NAME_MATCH("pad")) {
         padname_list_t *pad_item = padname_list_new();
         SDL_strlcpy(pad_item->name, value, sizeof(pad_item->name));

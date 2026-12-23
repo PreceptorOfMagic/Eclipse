@@ -52,6 +52,14 @@ bool umbra_monitor_off_on_host(const uuidstr_t *uuid) {
            !local_host_is_this_pc(node->server->serverInfo.address);
 }
 
+bool umbra_stream_volume_on_host(const uuidstr_t *uuid) {
+    if (uuid == NULL || pcmanager == NULL) {
+        return false;
+    }
+    const pclist_t *node = pcmanager_node(pcmanager, uuid);
+    return node != NULL && node->server != NULL && (node->server->umbraCaps & UMBRA_CAP_STREAM_VOLUME) != 0;
+}
+
 bool aurora_apollo_on_host(const uuidstr_t *uuid) {
     if (uuid == NULL || pcmanager == NULL) {
         return false;

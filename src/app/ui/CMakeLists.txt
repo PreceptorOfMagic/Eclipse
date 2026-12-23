@@ -11,6 +11,7 @@ target_sources(moonlight-lib PRIVATE
         launcher/add.dialog.c
         launcher/pair.dialog.c
         launcher/pin.dialog.c
+        launcher/volume.dialog.c
         launcher/appitem.view.c
         launcher/server.context_menu.c
         launcher/server.popup.c

@@ -244,6 +244,11 @@ void settings_initialize(app_settings_t *config, char *conf_dir) {
     set_string(&config->coop_default_secondary_uuid, "");
     set_string(&config->coop_primary_uuid, "");
     set_string(&config->coop_secondary_uuid, "");
+    config->coop_apps_linked = true;
+    set_string(&config->coop_primary_app, "");
+    set_string(&config->coop_secondary_app, "");
+    config->coop_open_primary_id = 0;
+    config->coop_open_secondary_id = 0;
     config->coop_app_id = COOP_APP_ID_DEFAULT;
     config->known_pads = NULL;
     config->known_pads_count = 0;
@@ -418,6 +423,11 @@ bool settings_save(app_settings_t *config) {
     ini_write_string(fp, "coop_default_secondary_uuid", config->coop_default_secondary_uuid);
     ini_write_string(fp, "coop_primary_uuid", config->coop_primary_uuid);
     ini_write_string(fp, "coop_secondary_uuid", config->coop_secondary_uuid);
+    ini_write_bool(fp, "coop_apps_linked", config->coop_apps_linked);
+    ini_write_string(fp, "coop_primary_app", config->coop_primary_app);
+    ini_write_string(fp, "coop_secondary_app", config->coop_secondary_app);
+    ini_write_int(fp, "coop_open_primary_id", config->coop_open_primary_id);
+    ini_write_int(fp, "coop_open_secondary_id", config->coop_open_secondary_id);
     ini_write_int(fp, "coop_app_id", config->coop_app_id);
     /* One key per orientation, suffixed _h / _v. A plain `coop_slices` from an older
      * conf is still read, into BOTH columns -- see the parser. */
@@ -518,6 +528,8 @@ void settings_clear(app_settings_t *config) {
     free_nullable(config->coop_default_secondary_uuid);
     free_nullable(config->coop_primary_uuid);
     free_nullable(config->coop_secondary_uuid);
+    free_nullable(config->coop_primary_app);
+    free_nullable(config->coop_secondary_app);
     for (size_t i = 0; i < config->known_pads_count; ++i) {
         free_nullable(config->known_pads[i]);
     }
@@ -987,6 +999,16 @@ static int settings_parse(app_settings_t *config, const char *section, const cha
         set_string(&config->coop_primary_uuid, value);
     } else if (INI_NAME_MATCH("coop_secondary_uuid")) {
         set_string(&config->coop_secondary_uuid, value);
+    } else if (INI_NAME_MATCH("coop_apps_linked")) {
+        config->coop_apps_linked = INI_IS_TRUE(value);
+    } else if (INI_NAME_MATCH("coop_primary_app")) {
+        set_string(&config->coop_primary_app, value);
+    } else if (INI_NAME_MATCH("coop_secondary_app")) {
+        set_string(&config->coop_secondary_app, value);
+    } else if (INI_NAME_MATCH("coop_open_primary_id")) {
+        set_int(&config->coop_open_primary_id, value);
+    } else if (INI_NAME_MATCH("coop_open_secondary_id")) {
+        set_int(&config->coop_open_secondary_id, value);
     } else if (INI_NAME_MATCH("known_pad")) {
         /* APPEND while loading. The file is written most-recent-first, and pushing each
          * line to the front would hand the list back reversed -- the oldest pad would

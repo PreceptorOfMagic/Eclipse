@@ -87,6 +87,9 @@ static lv_obj_t *pair_dialog(lv_fragment_t *self, lv_obj_t *parent) {
 static void pair_result_cb(int result, const char *error, const uuidstr_t *uuid, void *userdata) {
     pair_dialog_controller_t *controller = (pair_dialog_controller_t *) userdata;
     if (result == GS_OK) {
+        /* SAVED NOW, not at exit: the co-op helper is a process of its own and knows a PC only from hosts.ini, so a
+         * co-op start right after pairing failed with "no longer paired with this client" (2026-12-23). */
+        pcmanager_save_known_hosts(pcmanager);
         /* THIS PC is a co-op host only (#39), so pairing it (D15) must not make it the launcher's
          * host. Nothing else on screen changes then, so say that it worked and where it is used. */
         const pclist_t *node = uuid != NULL ? pcmanager_node(pcmanager, uuid) : NULL;
