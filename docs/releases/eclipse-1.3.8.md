@@ -29,7 +29,8 @@ Each asset has a matching `.sha256` file, and `SHA256SUMS` covers everything. So
 ## Tested
 
 - **Windows:** the same two PCs (NVIDIA RTX 4070, and Intel HD 615 with Umbra 0.5.4) with 1.3.7 and with 1.3.8. 1.3.7 showed only the NVIDIA PC; 1.3.8 showed both.
-- **LG TV:** beta builds of this code: co-op with the same two PCs, and with a Windows 11 and a Windows 10 PC (both NVIDIA); the same app on both PCs, a desktop on one and an app on the other, resuming and quitting; and the volume of a PC and of one program, set and put back.
+- **LG TV:** beta builds of this code: co-op with the same two PCs, and with a Windows 11 and a Windows 10 PC (both NVIDIA); the same app on both PCs, a desktop on one and an app on the other, resuming and quitting; and the volume of a PC and of one program, set and put back. The released package itself: a PC's volume, and starting co-op with two NVIDIA PCs, both with Umbra (Vibepollo).
+- **The released Windows package with Umbra 0.5.4:** co-op with an Intel and an NVIDIA PC, disconnecting and resuming; and a PC's volume.
 - **Not tested:** choosing apps with the vertical split, with controllers or with this PC as one of the two; volume when the sound plays on the PC's own speakers; the Linux and SHIELD packages of 1.3.8 (shared code); Intel together with AMD, and newer Intel graphics.
 
 ## Known issues
@@ -45,6 +46,7 @@ Each asset has a matching `.sha256` file, and `SHA256SUMS` covers everything. So
   | 3840x2160 screen | 2 fps | 100 fps |
 
   The HD 615 dropped to about half of that once it was hot. Newer and larger Intel graphics have not been measured. If the PC also has an NVIDIA or AMD card, let Umbra use that one (Configuration > Audio/Video > Adapter Name). Ordinary streams from an Intel PC are not affected: they use its video hardware.
+- **Resuming co-op at 60 fps with Umbra (Vibepollo) 2.18.9-umbra.1** can show the PCs' normal desktops instead of their halves. Quit co-op and start it again. Umbra 0.5.4 does not have this fault in its code.
 - **A locked PC can show an empty half.** Unlock both PCs before starting co-op.
 - **Windows packages are unsigned.** Windows SmartScreen may warn. Check the SHA-256 before running.
 - The other known issues of [1.3.7](https://github.com/PreceptorOfMagic/Eclipse/releases/tag/eclipse-v1.3.7) still apply.
