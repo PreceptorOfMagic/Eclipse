@@ -4098,6 +4098,26 @@ static void coop_exact_log(const char *what, const char *detail) {
     }
 }
 
+/* What the encoders of the two PCs were set to, as they say it themselves: the only trace of it when they differ. */
+static void coop_exact_log_parameters(const char *who, const unsigned char *au, size_t len) {
+    for (size_t i = 0; i + 5 < len && i < 1024; ++i) {
+        const int type = au[i + 3] >> 1 & 0x3F;
+        if (au[i] != 0 || au[i + 1] != 0 || au[i + 2] != 1 || (type != 33 && type != 34)) {
+            continue;
+        }
+        char text[2 * 128 + 1];
+        size_t n = 0;
+        for (size_t k = i + 3; k < len && n < 128; ++k, ++n) {
+            if (k + 2 < len && au[k] == 0 && au[k + 1] == 0 && au[k + 2] <= 1) {
+                break;
+            }
+            snprintf(text + 2 * n, 3, "%02x", au[k]);
+        }
+        text[2 * n] = '\0';
+        commons_log_info("Session", "Co-op exact join: %s %s %s", who, type == 33 ? "SPS" : "PPS", text);
+    }
+}
+
 /* Leave these streams to the ordinary composers, which start from our next keyframe. */
 static SS4S_VideoFeedResult coop_exact_step_aside(const char *why) {
     coop_exact_log("not possible, joining without it: ", why);
@@ -4209,6 +4229,8 @@ static SS4S_VideoFeedResult coop_exact_frame(const unsigned char *au, size_t len
         char size[32];
         snprintf(size, sizeof(size), "%ux%u", width, height);
         coop_exact_log("started, coded size ", size);
+        coop_exact_log_parameters("player 1", au, len);
+        coop_exact_log_parameters("player 2", coop_exact.peer, coop_exact.peer_len);
     } else {
         flags &= ~SS4S_VIDEO_FEED_DATA_KEYFRAME;
         own = coop_join_put(join, 0, au, len);
