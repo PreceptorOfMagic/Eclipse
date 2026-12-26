@@ -1,4 +1,5 @@
 add_unit_test(test_plugin_json test_plugin_json.c)
+add_unit_test(test_plugin_hevc test_plugin_hevc.c)
 
 # The two halves of a plugin, built as a plugin author would: the SDK's headers and nothing of Eclipse.
 foreach (slot host-provider session-provider)
