@@ -18,6 +18,7 @@
 #include "errors.h"
 #include "input/input_gamepad.h"
 #include "logging.h"
+#include "plugins/plugin_hevc.h"
 #include "plugins/plugin_input.h"
 #include "plugins/plugin_session.h"
 #include "session_priv.h"
@@ -39,12 +40,14 @@
 
 typedef struct {
     session_t *session;
-    bool video_open, opened, sound_open, sound_failed;
+    bool is_hevc, video_open, opened, sound_open, sound_failed;
     int sound_rate, sound_channels;
     uint64_t first_source_us;
     /* From the provider's "stats", for the statistics overlay: pictures its network lost so far, and the host's
      * capture and encode time of one picture in 1/10 ms. */
     int lost_pictures;
+    int shown_pictures;
+    plugin_hevc_t hevc;
     uint16_t host_latency;
     /* A pulse is over at this time; its controller, or -1. */
     uint64_t pulse_end_us;
@@ -206,6 +209,7 @@ static bool prepare(void *context, const plugin_stream_t *stream) {
             return false;
         }
         player->video_open = true;
+        player->is_hevc = (stream->format & VIDEO_FORMAT_MASK_H265) != 0;
         /* Read from the first picture's parameter sets in an ordinary stream; here the provider has said it. */
         vdec_stream_info.width = stream->width;
         vdec_stream_info.height = stream->height;
@@ -245,7 +249,9 @@ static int picture(void *context, const plugin_picture_t *picture) {
                     .bufferType = BUFFER_TYPE_PICDATA};
     DECODE_UNIT unit;
     memset(&unit, 0, sizeof(unit));
-    unit.frameNumber = (int) picture->sequence + player->lost_pictures;   /* a gap is counted as lost */
+    vdec_unit_hidden = player->is_hevc && !plugin_hevc_shown(&player->hevc, picture->data, picture->length);
+    player->shown_pictures += !vdec_unit_hidden;
+    unit.frameNumber = player->shown_pictures + 1 + player->lost_pictures;   /* a gap is counted as lost */
     unit.frameHostProcessingLatency = player->host_latency;
     unit.frameType = picture->independent ? FRAME_TYPE_IDR : FRAME_TYPE_PFRAME;
     unit.receiveTimeMs = now_ms - (now_us - picture->receive_us) / 1000;
@@ -501,6 +507,8 @@ int session_worker_plugin(session_t *session) {
     session_set_state(session, ended ? STREAMING_DISCONNECTING : STREAMING_ERROR);
     if (player.video_open) {
         ss4s_dec_callbacks.cleanup();
+        vdec_unit_hidden = false;
+        commons_log_info("Session", "%d of the plugin's pictures were for showing", player.shown_pictures);
     }
     if (player.sound_open) {
         SS4S_PlayerAudioClose(session->player);

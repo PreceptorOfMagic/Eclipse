@@ -4,6 +4,8 @@
 #include <stdbool.h>
 
 extern struct VIDEO_STATS vdec_summary_stats;
+/** Set with the next unit when it is decoded but never shown (plugin sessions): the statistics leave it out. */
+extern bool vdec_unit_hidden;
 extern struct VIDEO_INFO vdec_stream_info;
 extern struct AUDIO_INFO audio_stream_info;
 

@@ -99,6 +99,11 @@ result is -1 for a kind or values the app does not understand; the stream goes o
 | `notice` | `text` shown over the picture; empty hides it |
 | `error` | `text`: why the stream is about to fail, shown to the user |
 
+An H.265 provider may send pictures that are only there for later ones to refer to (`pic_output_flag` 0), as the co-op
+plugin's exact join does: two for every picture shown. The app never shows them, on Android even where the decoder hands
+them back, and leaves them out of the statistics, so the frame rate shown is that of the pictures seen. Each access unit is
+one message.
+
 `submit("video")` returns 1 only when the decoder really needs an independent picture. A provider should pass that on
 to its hosts and otherwise not ask for one.
 

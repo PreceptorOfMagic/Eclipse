@@ -1787,6 +1787,7 @@ static unsigned int diag_session = 0;
 static int vdec_stream_format = 0;
 static bool vdec_warned_near_buffer_limit;
 VIDEO_STATS vdec_summary_stats;
+bool vdec_unit_hidden = false;
 VIDEO_INFO vdec_stream_info;
 
 static void diag_snmp_snap(unsigned long ms) {
@@ -4319,7 +4320,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
     if (lastFrameNumber <= 0) {
         vdec_temp_stats.measurementStartTimestamp = ticksms;
         lastFrameNumber = decodeUnit->frameNumber;
-    } else {
+    } else if (!vdec_unit_hidden) {
         // Any frame number greater than m_LastFrameNumber + 1 represents a dropped frame
         vdec_temp_stats.networkDroppedFrames += decodeUnit->frameNumber - (lastFrameNumber + 1);
         vdec_temp_stats.totalFrames += decodeUnit->frameNumber - (lastFrameNumber + 1);
@@ -4334,8 +4335,10 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         vdec_temp_stats.measurementStartTimestamp = ticksms;
     }
 
-    vdec_temp_stats.receivedFrames++;
-    vdec_temp_stats.totalFrames++;
+    if (!vdec_unit_hidden) {
+        vdec_temp_stats.receivedFrames++;
+        vdec_temp_stats.totalFrames++;
+    }
     vdec_temp_stats.receivedBytes += (uint64_t) decodeUnit->fullLength;
 
     /* THE PRIMARY'S OWN SOURCE IDENTITY AND ARRIVAL STAMPS -- passover 07 §3.1. Read here
@@ -4349,8 +4352,10 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
     coop_trace_prim_reasm = (uint32_t) decodeUnit->enqueueTimeMs;
     coop_trace_prim_host = decodeUnit->frameHostProcessingLatency;
 
-    vdec_temp_stats.totalCaptureLatency += decodeUnit->frameHostProcessingLatency;
-    vdec_temp_stats.totalReassemblyTime += decodeUnit->enqueueTimeMs - decodeUnit->receiveTimeMs;
+    if (!vdec_unit_hidden) {
+        vdec_temp_stats.totalCaptureLatency += decodeUnit->frameHostProcessingLatency;
+        vdec_temp_stats.totalReassemblyTime += decodeUnit->enqueueTimeMs - decodeUnit->receiveTimeMs;
+    }
     vdec_stream_info.has_host_latency |= decodeUnit->frameHostProcessingLatency > 0;
     if (!vdec_warned_near_buffer_limit && buffer_initial_size > 0 &&
         (size_t) decodeUnit->fullLength > (buffer_initial_size * 9 / 10)) {
@@ -4391,6 +4396,9 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         }
     }
     SS4S_VideoFeedFlags flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
+    if (vdec_unit_hidden) {
+        flags |= SS4S_VIDEO_FEED_DATA_HIDDEN;
+    }
     if (decodeUnit->frameType == FRAME_TYPE_IDR) {
         flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
     }
@@ -6896,8 +6904,10 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         if (vdec_stream_info.width == 0 || vdec_stream_info.height == 0) {
             stream_info_parse_size(decodeUnit, &vdec_stream_info);
         }
-        vdec_temp_stats.totalSubmitTime += LiGetMillis() - decodeUnit->enqueueTimeMs;
-        vdec_temp_stats.submittedFrames++;
+        if (!vdec_unit_hidden) {
+            vdec_temp_stats.totalSubmitTime += LiGetMillis() - decodeUnit->enqueueTimeMs;
+            vdec_temp_stats.submittedFrames++;
+        }
         /* Bytes are counted inside diag_feed() now, at every site and by what was ACTUALLY
          * fed. Counting decodeUnit->fullLength here measured the primary AU only, so the
          * co-op composite's peer half — and every catch-up picture — was missing from the
