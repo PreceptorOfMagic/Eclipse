@@ -4243,7 +4243,7 @@ static SS4S_VideoFeedResult coop_exact_frame(const unsigned char *au, size_t len
     if (own == COOP_JOIN_UNSUPPORTED) {
         return coop_exact_step_aside(coop_join_reason(join));
     }
-    bool more = true;
+    bool more = true, own_written = false;
     while (more) {
         have_peer = have_peer || coop_exact_take_peer();
         if (have_peer) {
@@ -4265,15 +4265,17 @@ static SS4S_VideoFeedResult coop_exact_frame(const unsigned char *au, size_t len
         if (more) {
             coop_exact.late = 0;
         }
-        if (own != COOP_JOIN_OK && !have_peer) {
-            break;
+        if ((own != COOP_JOIN_OK || own_written) && !have_peer) {
+            break;                /* nothing new to write */
         }
+        own_written = true;
         const SS4S_VideoFeedResult result = coop_exact_feed(!more, flags);
         if (result != SS4S_VIDEO_FEED_OK) {
             /* The decoder lacks a picture everything after it needs: begin again with keyframes of both. */
             coop_exact.state = COOP_EXACT_FIND_PEER;
             coop_exact.asked_ms = 0;
             coop_exact.restarts++;
+            coop_exact_log("starting again, a picture was refused", "");
             return result;
         }
         coop_exact.pictures++;
