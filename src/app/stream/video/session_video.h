@@ -28,6 +28,10 @@ bool coop_composite_started(void);
  *  the first pair of pictures that shows it, for the whole session. */
 bool coop_pictures_incompatible(void);
 
+/** Join the next co-op session's halves so that hosts need no co-op encoder settings (coop_join.h), at the price of
+ *  three pictures decoded per shown one. Off unless asked for; call before the stream starts. */
+void coop_exact_join_want(bool wanted);
+
 /** How long the co-op start waits for the second PC's first live frame before it gives up with the co-op error.
  *  Was 30 s, but nothing waited that long: the primary host dropped the stream after ~8 s without pings. Measured
  *  second-PC starts: 1.7-10 s (PC2, SKYNET), ~20 s on a cold VEGA (2026-10-22). */

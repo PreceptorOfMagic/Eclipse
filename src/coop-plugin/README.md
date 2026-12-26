@@ -6,7 +6,7 @@ pictures into one without decoding them, mixes their sound and routes each playe
 one ordinary stream, so any device with a single HEVC decoder can show it: that is what the LG TV needs.
 
 The joining, mixing and input code is Eclipse's own (`stream/video/coop_*`, `session_video.c` and the rest), linked in
-unchanged. `coop_shim.c` stands where the application used to be: it defines the player, the UI bus and the controllers
+as it is. `coop_shim.c` stands where the application used to be: it defines the player, the UI bus and the controllers
 those sources call, and turns them into queues the SDK's session thread empties. `coop_provider.c` is the contract.
 
 The application's side, the request, the reports and the messages are described in
@@ -29,9 +29,15 @@ link reports a symbol defined twice, a source file started to use something of t
 - **The application's executable.** The second PC's connection runs in a second process, `<this program>
   --coop-secondary`, because moonlight-common-c keeps one connection per process. It reads the saved settings;
   `COOP_STREAM_FPS` and `COOP_STREAM_KBPS` tell it what the request changed.
-- **The encoders of the two PCs.** HEVC, one reference picture, one slice, and *constrained* encoding: prediction must
-  not reach outside a PC's own half. Without that the picture is damaged along the join. An Umbra host does it when
-  asked (`umbraCoop=1`); a stock host does not.
+- **The encoders of the two PCs.** HEVC with one reference picture and the same coding tools on both. A stock encoder
+  predicts from beyond the edge of its own half, which a plain splice turns into damage along the join. Unless both
+  hosts are Umbra and are asked not to (`umbraCoop=1`), the halves are joined by
+  [`coop_join.c`](../app/stream/video/coop_join.h) instead, which needs nothing from a host and shows each half exactly
+  as its own decoder would.
+- **A decoder with room to spare, for that exact join.** It sends three coded pictures for each shown one; the other two
+  are marked as not for output. Each is a message of its own. Above the pixel rate of HEVC level 5.2 (3840x2160 at 60
+  is) the plain splice is used. For tests, `/tmp/coop-exact-off` and `/tmp/coop-exact-on` in the runtime folder force
+  one or the other.
 
 No picture reaches the application until both PCs are in it. After 15 seconds without one the session ends with an
 error. One session at a time.

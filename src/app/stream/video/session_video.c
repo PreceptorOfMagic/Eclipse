@@ -35,6 +35,7 @@
 #include "stream/session_priv.h"
 #include "app.h"
 #include "app_launch.h"
+#include "coop_join.h"
 #include "coop_splice.h"
 #include "coop_conceal.h"
 #include "coop_poc.h"
@@ -146,6 +147,8 @@ static void coop_check_compatible(const coop_poc_params_t *ours, const coop_poc_
     }
 }
 static bool coop_splice_test = false;
+static void coop_exact_begin(void);
+static void coop_exact_end(void);
 static unsigned char *coop_splice_buf = NULL;
 static unsigned char coop_hh_nonvcl[8192];
 static size_t coop_hh_nonvcl_len = 0;
@@ -3757,6 +3760,7 @@ int vdec_delegate_setup(int videoFormat, int width, int height, int redrawRate, 
         coop_lastpane_type = -1;
         memset(&coop_poc_params, 0, sizeof(coop_poc_params));
     }
+    coop_exact_begin();
     coop_prev_ms = 0; coop_samples = 0; coop_delta_sum = 0; coop_delta_max = 0;
     coop_skips = 0; coop_prev_frame = 0;
     memset(coop_hist, 0, sizeof(coop_hist));
@@ -3829,6 +3833,7 @@ void vdec_delegate_cleanup() {
         coop_coord_stop();
         coop_spawned = false;
     }
+    coop_exact_end();
     free(coop_splice_buf);
     coop_splice_buf = NULL;
     coop_splice_cap = 0;
@@ -4041,6 +4046,227 @@ static void coop_emit_rate(FILE *diag_log) {
         }
     }
 
+/* THE EXACT JOIN (coop_join.h): co-op with hosts whose encoder was not told about the other half.
+ *
+ * Asked for with coop_exact_join_want() before the stream starts; it then replaces the two composers below for the whole
+ * session. If it cannot take these streams, or they are more than the decoder could take three times over, it steps
+ * aside and the ordinary composers join them, with the damage at the join that comes with such hosts. */
+#define COOP_EXACT_PIXEL_RATE (8912896ull * 120u)   /* HEVC level 5.2: what a 4K 120 decoder takes */
+#define COOP_EXACT_ASK_MS 1000ul
+#define COOP_EXACT_LATE 8u                          /* pictures the second PC may stay one behind before one is caught up */
+static bool coop_exact_wanted = false;
+static struct {
+    coop_join_t *join;
+    enum { COOP_EXACT_FIND_PEER, COOP_EXACT_FIND_OWN, COOP_EXACT_RUNNING } state;
+    unsigned char *peer, *out;
+    size_t peer_len;
+    uint32_t next, stale;         /* the second PC's next picture; its last keyframe that is too old to start from */
+    bool peer_alive;
+    unsigned late;
+    unsigned long asked_ms, logged_ms;
+    unsigned pictures, paired, held, breaks, restarts;
+} coop_exact;
+
+void coop_exact_join_want(bool wanted) { coop_exact_wanted = wanted; }
+
+static void coop_exact_end(void) {
+    coop_join_destroy(coop_exact.join);
+    free(coop_exact.peer);
+    free(coop_exact.out);
+    memset(&coop_exact, 0, sizeof(coop_exact));
+}
+
+static void coop_exact_begin(void) {
+    coop_exact_end();
+    if (!coop_exact_wanted || !coop_live) {
+        return;
+    }
+    coop_exact.join = coop_join_create(coop_vt_enabled);
+    coop_exact.peer = malloc(DECODER_BUFFER_MAX_SIZE);
+    coop_exact.out = malloc(DECODER_BUFFER_MAX_SIZE);
+    if (coop_exact.join == NULL || coop_exact.peer == NULL || coop_exact.out == NULL) {
+        coop_exact_end();
+    }
+}
+
+static void coop_exact_log(const char *what, const char *detail) {
+    commons_log_info("Session", "Co-op exact join: %s%s", what, detail);
+    if (diag_log != NULL) {
+        fprintf(diag_log, "[COOP-EXACT] %s%s pictures=%u paired=%u held=%u breaks=%u restarts=%u\n", what, detail,
+                coop_exact.pictures, coop_exact.paired, coop_exact.held, coop_exact.breaks, coop_exact.restarts);
+        fflush(diag_log);
+    }
+}
+
+/* Leave these streams to the ordinary composers, which start from our next keyframe. */
+static SS4S_VideoFeedResult coop_exact_step_aside(const char *why) {
+    coop_exact_log("not possible, joining without it: ", why);
+    coop_exact_end();
+    lastIdrRequestMs = 0;
+    return SS4S_VIDEO_FEED_REQUEST_KEYFRAME;
+}
+
+static void coop_exact_ask_peer(void) {
+    const unsigned long now = coop_mono_ms();
+    if (coop_exact.asked_ms == 0 || now - coop_exact.asked_ms >= COOP_EXACT_ASK_MS) {
+        coop_exact.asked_ms = now;
+        coop_exact.stale = coop_coord_idr_frame();
+        coop_coord_request_peer_idr();
+    }
+}
+
+static bool coop_exact_take_keyframe(uint32_t from) {
+    const uint32_t frame = coop_coord_idr_frame();
+    if (frame == 0 || frame == coop_exact.stale || frame < from) {
+        return false;
+    }
+    const size_t n = coop_coord_take_idr(coop_exact.peer, DECODER_BUFFER_MAX_SIZE);
+    if (n == 0 || coop_coord_idr_frame() != frame) {
+        return false;             /* a newer one arrived meanwhile: next time */
+    }
+    coop_exact.peer_len = n;
+    coop_exact.next = frame + 1;
+    return true;
+}
+
+/* The second PC's next picture, in an unbroken run, into coop_exact.peer. */
+static bool coop_exact_take_peer(void) {
+    if (coop_exact.peer_alive) {
+        uint32_t frame = 0;
+        const size_t n = coop_coord_take_next(coop_exact.peer, DECODER_BUFFER_MAX_SIZE, coop_exact.next, &frame, NULL);
+        if (n > 0 && frame == coop_exact.next) {
+            coop_exact.peer_len = n;
+            coop_exact.next = frame + 1;
+            return true;
+        }
+        /* A keyframe too large for the queue is only held apart. */
+        if (coop_exact_take_keyframe(coop_exact.next)) {
+            return true;
+        }
+        if (n == 0) {
+            return false;
+        }
+        coop_exact.peer_alive = false;
+        coop_exact.breaks++;
+        coop_exact.asked_ms = 0;
+    }
+    if (coop_exact_take_keyframe(0)) {
+        return true;
+    }
+    coop_exact_ask_peer();
+    return false;
+}
+
+static SS4S_VideoFeedResult coop_exact_feed(bool show, SS4S_VideoFeedFlags flags) {
+    size_t size[3];
+    if (coop_join_emit(coop_exact.join, show, coop_exact.out, DECODER_BUFFER_MAX_SIZE, size) == 0) {
+        return SS4S_VIDEO_FEED_REQUEST_KEYFRAME;
+    }
+    const unsigned char *at = coop_exact.out;
+    for (int i = 0; i < 3; ++i) {
+        const SS4S_VideoFeedFlags kept = i == 0 ? flags : flags & ~SS4S_VIDEO_FEED_DATA_KEYFRAME;
+        const SS4S_VideoFeedResult result = diag_feed(FEED_SITE_ORDINARY, at, size[i], kept);
+        if (result != SS4S_VIDEO_FEED_OK) {
+            return result;
+        }
+        at += size[i];
+    }
+    return SS4S_VIDEO_FEED_OK;
+}
+
+static SS4S_VideoFeedResult coop_exact_frame(const unsigned char *au, size_t len, SS4S_VideoFeedFlags flags) {
+    coop_join_t *join = coop_exact.join;
+    coop_join_result_t own;
+    if (coop_exact.state == COOP_EXACT_FIND_PEER) {
+        coop_exact.peer_alive = false;
+        if (!coop_coord_connected()) {
+            return SS4S_VIDEO_FEED_OK;
+        }
+        if (!coop_exact_take_keyframe(0)) {
+            coop_exact_ask_peer();
+            return SS4S_VIDEO_FEED_OK;
+        }
+        coop_exact.state = COOP_EXACT_FIND_OWN;
+        return SS4S_VIDEO_FEED_REQUEST_KEYFRAME;
+    }
+    bool have_peer = false;
+    if (coop_exact.state == COOP_EXACT_FIND_OWN) {
+        coop_join_reset(join);
+        own = coop_join_put(join, 0, au, len);
+        if (own == COOP_JOIN_BROKEN) {
+            return SS4S_VIDEO_FEED_REQUEST_KEYFRAME;
+        }
+        unsigned width = 0, height = 0;
+        if (own == COOP_JOIN_OK && coop_join_size(join, &width, &height) &&
+            (uint64_t) width * height * 3u * (unsigned) vdec_stream_target_fps > COOP_EXACT_PIXEL_RATE) {
+            return coop_exact_step_aside("too many pixels a second");
+        }
+        coop_exact.state = COOP_EXACT_RUNNING;
+        coop_exact.peer_alive = true;
+        have_peer = true;
+        flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
+        coop_first_real_splice = true;
+        char size[32];
+        snprintf(size, sizeof(size), "%ux%u", width, height);
+        coop_exact_log("started, coded size ", size);
+    } else {
+        flags &= ~SS4S_VIDEO_FEED_DATA_KEYFRAME;
+        own = coop_join_put(join, 0, au, len);
+        if (own == COOP_JOIN_BROKEN) {
+            coop_exact.breaks++;
+        }
+    }
+    if (own == COOP_JOIN_UNSUPPORTED) {
+        return coop_exact_step_aside(coop_join_reason(join));
+    }
+    bool more = true;
+    while (more) {
+        have_peer = have_peer || coop_exact_take_peer();
+        if (have_peer) {
+            const coop_join_result_t peer = coop_join_put(join, 1, coop_exact.peer, coop_exact.peer_len);
+            if (peer == COOP_JOIN_UNSUPPORTED) {
+                return coop_exact_step_aside(coop_join_reason(join));
+            }
+            if (peer == COOP_JOIN_BROKEN) {
+                coop_exact.breaks++;
+                coop_exact.asked_ms = 0;
+                have_peer = false;
+            }
+            coop_exact.peer_alive = peer == COOP_JOIN_OK;
+        }
+        /* The second PC's pictures arrive on their own clock. One waiting is slack; one that keeps waiting is delay. */
+        const unsigned waiting = coop_exact.peer_alive ? coop_coord_queued() : 0;
+        coop_exact.late = waiting > 0 ? coop_exact.late + 1 : 0;
+        more = have_peer && (waiting > 2 || coop_exact.late > COOP_EXACT_LATE);
+        if (more) {
+            coop_exact.late = 0;
+        }
+        if (own != COOP_JOIN_OK && !have_peer) {
+            break;
+        }
+        const SS4S_VideoFeedResult result = coop_exact_feed(!more, flags);
+        if (result != SS4S_VIDEO_FEED_OK) {
+            /* The decoder lacks a picture everything after it needs: begin again with keyframes of both. */
+            coop_exact.state = COOP_EXACT_FIND_PEER;
+            coop_exact.asked_ms = 0;
+            coop_exact.restarts++;
+            return result;
+        }
+        coop_exact.pictures++;
+        coop_exact.paired += have_peer;
+        coop_exact.held += !have_peer;
+        coop_live_paired += have_peer;
+        flags &= ~SS4S_VIDEO_FEED_DATA_KEYFRAME;
+        have_peer = false;
+    }
+    const unsigned long now = coop_mono_ms();
+    if (now - coop_exact.logged_ms >= 10000ul) {
+        coop_exact.logged_ms = now;
+        coop_exact_log("running", "");
+    }
+    return own == COOP_JOIN_OK ? SS4S_VIDEO_FEED_OK : SS4S_VIDEO_FEED_REQUEST_KEYFRAME;
+}
+
 int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
     coop_hh_tiled_ok = false;      /* per picture; only the tiled splice sets it */
     if ((size_t) decodeUnit->fullLength > buffer_size) {
@@ -4170,6 +4396,34 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
      * Falls back to the primary's own slice 1 whenever a pane is missing or
      * unusable -- a late secondary must degrade to a normal single-pane picture,
      * never to a broken one. */
+    if (coop_exact.join != NULL) {
+        const SS4S_VideoFeedResult exact_result = coop_exact_frame(buffer, length, flags);
+        if (exact_result == SS4S_VIDEO_FEED_OK) {
+            if (vdec_stream_info.width == 0 || vdec_stream_info.height == 0) {
+                stream_info_parse_size(decodeUnit, &vdec_stream_info);
+            }
+            vdec_temp_stats.totalSubmitTime += LiGetMillis() - decodeUnit->enqueueTimeMs;
+            vdec_temp_stats.submittedFrames++;
+            diag_feed_ok++;
+            return DR_OK;
+        }
+        if (exact_result == SS4S_VIDEO_FEED_REQUEST_KEYFRAME || exact_result == SS4S_VIDEO_FEED_NOT_READY) {
+            const unsigned long now = SDL_GetTicks();
+            if (now - lastIdrRequestMs < IDR_REQUEST_MIN_INTERVAL_MS) {
+                return DR_OK;
+            }
+            lastIdrRequestMs = now;
+            diag_idr_sent++;
+            return DR_NEED_IDR;
+        }
+        /* As for an ordinary stream, at the end of this function: a decoder may refuse its first pictures. */
+        diag_feed_errors++;
+        if (diag_feed_ok > 0 || SDL_GetTicks() - vdec_setup_ms >= VDEC_FEED_GRACE_MS) {
+            commons_log_error("Session", "Video feed error %d", exact_result);
+            session_interrupt(session, false, STREAMING_INTERRUPT_DECODER);
+        }
+        return DR_OK;
+    }
     /* LIVE VERTICAL MIRROR: our own pane into BOTH tile columns, on the real desktop.
      *
      * Walks the slices itself rather than using coop_au_parse, which only holds TWO --

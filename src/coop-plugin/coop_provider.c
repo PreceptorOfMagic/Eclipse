@@ -24,6 +24,7 @@
 #include "app.h"
 #include "app_launch.h"
 #include "app_session.h"
+#include "backend/aurora_host_caps.h"
 #include "backend/pcmanager/priv.h"
 #include "coop_json.h"
 #include "coop_shim.h"
@@ -318,6 +319,10 @@ static void free_server(pane_t *pane) {
     pane->queried = false;
 }
 
+static bool stays_inside(const pane_t *pane) {
+    return pane->server.umbraCapsKnown && (pane->server.umbraCaps & UMBRA_CAP_COOP_PANE) != 0;
+}
+
 /** What start_stream() in ui/launcher/coop.dialog.c publishes for this process and the second one. */
 static void publish_session(coop_t *coop) {
     const coop_stream_plan_t plan = coop_session_plan_for_pair(&coop->pane[0].uuid, &coop->pane[1].uuid,
@@ -354,6 +359,11 @@ static void publish_session(coop_t *coop) {
     coop_session_set(&session);
     app_launch_set_coop_requested(true);
     app_launch_keep_host_monitors_on();
+    /* An Umbra host keeps its encoder inside its own half when asked. Any other one has to be joined without its help. */
+    const bool both_tuned = coop->app.settings.coop_host_tuning && stays_inside(&coop->pane[0]) &&
+                            stays_inside(&coop->pane[1]);
+    coop_exact_join_want((!both_tuned || access("/tmp/coop-exact-on", F_OK) == 0) &&
+                         access("/tmp/coop-exact-off", F_OK) != 0);
     /* COOP_PIN_WOKEN and COOP_PIN_AUTOENTRY are left as they are: the application decided them and they reach the
      * second process through the environment, as without a plugin. */
 }
