@@ -811,6 +811,9 @@ void session_input_screen_keyboard_opened(stream_input_t *input) { (void) input;
 
 void session_input_screen_keyboard_closed(stream_input_t *input) { (void) input; }
 
+/** Android's Home button goes to the application's own session, which reports it as a pad's button. */
+void stream_input_send_guide(stream_input_t *input) { (void) input; }
+
 /** The second PC's session came up after its controllers were announced; tell it again (session_gamepad.c). */
 void stream_input_reannounce_peer_gamepads(stream_input_t *input) {
     (void) input;

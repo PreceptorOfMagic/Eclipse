@@ -38,7 +38,7 @@ error. One session at a time.
 
 ## Beyond the contract
 
-It also sends a `stats` message once a second (the first PC's connection). The application may ignore it.
+It also sends a `stats` message once a second, from the first PC's connection.
 
 ## Trying it without a screen
 

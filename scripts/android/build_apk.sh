@@ -13,7 +13,8 @@
 #                         describe the release (its receive path, Reed-Solomon FEC included, is unoptimised)
 #   --selftest            a TEST APK with the emulator self-test hooks (never a release)
 #   --plugins <dir>       with the streaming SDK's plugin manager (src/app/plugins/README.md) and the plugins in
-#                         <dir>: <slot>.json bindings, and <abi>/<id>.so for every ABI built. Needs cargo
+#                         <dir>: <slot>.json bindings, and <abi>/<id>.so for every ABI unless this build makes it.
+#                         src/coop-plugin/bindings is the co-op plugin. Needs cargo
 #   --clean               start every ABI from an empty build directory
 #   --require-clean-tree  refuse a modified checkout (release builds)
 #
@@ -145,9 +146,10 @@ for abi in "${ABIS[@]}"; do
         install -m644 "$ECLIPSE_ANDROID_DEPS/$abi/plugin-manager/lib/libstreaming_plugins.so" "$OUT/"
         # lib<id>.so is what an APK can install; the app gives each its own name again (plugins/plugin_stage.h).
         for binding in "$PLUGINS"/*.json; do
-            id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$binding")"
-            [ -f "$PLUGINS/$abi/$id.so" ] || die "$abi: no $id.so for $(basename "$binding")"
-            install -m644 "$PLUGINS/$abi/$id.so" "$OUT/lib$id.so"
+            id="$(python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print(b.get("library", b["id"]))' "$binding")"
+            library="$PLUGINS/$abi/$id.so"
+            [ -f "$library" ] || library="$(built "$id.so")"
+            install -m644 "$library" "$OUT/lib$id.so"
         done
     fi
     # mbedTLS must take its entropy from /dev/urandom: /dev/random blocks on older kernels (build_deps.sh).

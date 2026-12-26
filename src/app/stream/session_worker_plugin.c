@@ -42,6 +42,10 @@ typedef struct {
     bool video_open, opened, sound_open, sound_failed;
     int sound_rate, sound_channels;
     uint64_t first_source_us;
+    /* From the provider's "stats", for the statistics overlay: pictures its network lost so far, and the host's
+     * capture and encode time of one picture in 1/10 ms. */
+    int lost_pictures;
+    uint16_t host_latency;
     /* A pulse is over at this time; its controller, or -1. */
     uint64_t pulse_end_us;
     int pulse_pad;
@@ -241,7 +245,8 @@ static int picture(void *context, const plugin_picture_t *picture) {
                     .bufferType = BUFFER_TYPE_PICDATA};
     DECODE_UNIT unit;
     memset(&unit, 0, sizeof(unit));
-    unit.frameNumber = (int) picture->sequence;
+    unit.frameNumber = (int) picture->sequence + player->lost_pictures;   /* a gap is counted as lost */
+    unit.frameHostProcessingLatency = player->host_latency;
     unit.frameType = picture->independent ? FRAME_TYPE_IDR : FRAME_TYPE_PFRAME;
     unit.receiveTimeMs = now_ms - (now_us - picture->receive_us) / 1000;
     unit.enqueueTimeMs = now_ms - (now_us - picture->reassembled_us) / 1000;
@@ -369,6 +374,18 @@ static bool message(void *context, plugin_json_value_t message) {
     }
     if (strcmp(kind, "error") == 0) {
         return plugin_json_copy(plugin_json_get(message, "text"), player->reason, sizeof(player->reason));
+    }
+    if (strcmp(kind, "stats") == 0) {
+        if (member(message, "rtt_ms", INT32_MAX, &a) && member(message, "rtt_variance_ms", INT32_MAX, &b)) {
+            plugin_input_set_rtt((uint32_t) a, (uint32_t) b);
+        }
+        if (member(message, "dropped", 100000, &a)) {
+            player->lost_pictures += a;
+        }
+        if (member(message, "host_10us", INT32_MAX, &a) && member(message, "submitted", INT32_MAX, &b) && b > 0) {
+            player->host_latency = (uint16_t) SDL_min(a / b, UINT16_MAX);
+        }
+        return true;
     }
     if (!member(message, "pad", MAX_PADS - 1, &pad)) {
         return false;

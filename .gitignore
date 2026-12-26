@@ -36,6 +36,7 @@ _deps
 # Linker output
 *.ilk
 *.map
+!/src/coop-plugin/exports.map
 *.exp
 
 # Precompiled Headers
