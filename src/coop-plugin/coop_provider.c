@@ -53,7 +53,7 @@
 /* The longest pump may sleep. Returned rumble and the second PC's input link are polled, not signalled. */
 #define PUMP_WAIT_US 4000u
 /* The two PCs' sound is mixed in stereo (coop_audio.c). */
-#define COOP_AUDIO_CHANNELS 2
+#define MIX_CHANNELS 2
 /* How long both PCs may take to appear in one picture (COOP_FIRST_PICTURE_TIMEOUT_MS, streaming.controller.c). */
 #define FIRST_PICTURE_TIMEOUT_MS 15000u
 
@@ -448,7 +448,7 @@ static int32_t session_negotiate(void *context, const uint8_t *request, size_t r
                            "{\"video\":{\"width\":%d,\"height\":%d,\"fps\":%d,\"profile\":\"%s\"},"
                            "\"audio\":{\"rate\":48000,\"channels\":%d},\"contacts\":false}",
                            coop->pane_width * (vertical ? 2 : 1), coop->pane_height * (vertical ? 1 : 2), fps,
-                           hdr ? "hevc10-hdr" : "hevc", COOP_AUDIO_CHANNELS);
+                           hdr ? "hevc10-hdr" : "hevc", MIX_CHANNELS);
     return write(destination, (const uint8_t *) media, (size_t) n);
 }
 
