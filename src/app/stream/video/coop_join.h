@@ -56,4 +56,5 @@ size_t coop_join_emit(coop_join_t *join, bool show, unsigned char *out, size_t c
 /** The coded size of the joined pictures, known once pane 0's keyframe was accepted. */
 bool coop_join_size(const coop_join_t *join, unsigned *width, unsigned *height);
 
+/** Why coop_join_put() refused, or after COOP_JOIN_OK a difference that costs a little exactness. Never NULL. */
 const char *coop_join_reason(const coop_join_t *join);

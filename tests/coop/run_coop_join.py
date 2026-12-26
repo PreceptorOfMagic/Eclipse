@@ -17,6 +17,8 @@ CASES = [
      "ctu=16:crf=30:deblock=2,-3", 0),
     ("a height that ends inside a block, keyframes", ("columns",), 640, 360, "yuv420p", "crf=24:keyint=7",
      "crf=30:weightp=1", 0),
+    ("motion prediction from the last picture on one PC only", ("rows", "columns"), 640, 384, "yuv420p", "crf=24",
+     "crf=30:no-temporal-mvp=1", 0),
     ("different block sizes", ("rows",), 640, 384, "yuv420p", "ctu=64:crf=24", "ctu=32:crf=24", 3),
 ]
 

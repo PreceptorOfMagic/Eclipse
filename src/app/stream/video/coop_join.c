@@ -421,13 +421,19 @@ static const char *mismatch(const pane_t *a, const pane_t *b) {
     if (memcmp(s->block, t->block, sizeof(s->block)) != 0) {
         return "block sizes";
     }
-    if (s->amp != t->amp || s->sao != t->sao || s->tmvp != t->tmvp || s->strong_intra != t->strong_intra ||
-        p->sign_hiding != q->sign_hiding || p->constrained_intra != q->constrained_intra ||
-        p->transform_skip != q->transform_skip || p->cu_qp_delta != q->cu_qp_delta ||
-        p->cu_qp_depth != q->cu_qp_depth || p->bypass != q->bypass || p->merge_level != q->merge_level ||
-        p->across_slices != q->across_slices) {
-        return "coding tools";
-    }
+#define SAME(of, field) do { if (of##_a->field != of##_b->field) { return #field; } } while (0)
+    const sps_t *sps_a = s, *sps_b = t;
+    const pps_t *pps_a = p, *pps_b = q;
+    SAME(sps, amp);
+    SAME(sps, sao);
+    SAME(pps, sign_hiding);
+    SAME(pps, constrained_intra);
+    SAME(pps, transform_skip);
+    SAME(pps, cu_qp_delta);
+    SAME(pps, cu_qp_depth);
+    SAME(pps, bypass);
+    SAME(pps, merge_level);
+#undef SAME
     return p->cb != q->cb || p->cr != q->cr ? "colour offsets" : NULL;
 }
 
@@ -650,7 +656,9 @@ static const char *begin(coop_join_t *j) {
         return "a malformed sequence header";
     }
     j->pps = first->pps;
+    /* Slices say for themselves whether they use these. */
     j->pps.weighted = true;
+    j->pps.across_slices = true;
     forget_payloads(j);
     free(j->units);
     j->units = malloc(sizeof(unit_t) * ((size_t) (j->cols << j->ctb_log) >> j->min_log) *
@@ -765,6 +773,8 @@ coop_join_result_t coop_join_put(coop_join_t *j, int index, const unsigned char 
             pane->alive = false;
             return unsupported(j, why);
         }
+        /* Decides how some large flat intra blocks are smoothed: off by a level or two at most, until the next one. */
+        j->reason = opened.sps.strong_intra != pane->sps.strong_intra ? "intra smoothing differs, pane 0's is used" : NULL;
     }
     pane->alive = true;
     pane->pending = true;
@@ -1222,7 +1232,7 @@ static unsigned position(const picture_t *p, int poc) {
     return n;
 }
 
-static void slice_start(const coop_join_t *j, picture_t *p, writer_t *w, unsigned address, int slice_type) {
+static void slice_start(const coop_join_t *j, picture_t *p, writer_t *w, unsigned address, int slice_type, bool tmvp) {
     const bool first = p->written++ == 0;
     memset(w, 0, sizeof(*w));
     wr(w, first, 1);
@@ -1252,9 +1262,7 @@ static void slice_start(const coop_join_t *j, picture_t *p, writer_t *w, unsigne
         wr(w, p->used[i], 1);
         wr(w, 0, 1);
     }
-    if (j->pane[0].sps.tmvp) {
-        wr(w, p->tmvp, 1);
-    }
+    wr(w, tmvp, 1);
 }
 
 /* One of our own slices over a rectangle of whole blocks. */
@@ -1269,7 +1277,7 @@ static bool put_own(coop_join_t *j, output_t *o, picture_t *p, unsigned address,
      * it, so the panes' reference goes on the list too. */
     const unsigned refs = plan == EDGES && !(p->tmvp && total > 1) ? 1 : plan == EDGES ? 2 : total;
     writer_t x;
-    slice_start(j, p, &x, address, inter ? 1 : 2);
+    slice_start(j, p, &x, address, inter ? 1 : 2, p->tmvp);
     if (j->pane[0].sps.sao) {
         wr(&x, 0, 2);
     }
@@ -1338,7 +1346,8 @@ static void put_pane(coop_join_t *j, output_t *o, picture_t *p, int index) {
             address += (pane_rows + gap) * j->cols;
         }
         writer_t x;
-        slice_start(j, p, &x, address, s->type);
+        /* The standard wants one value for the whole picture; two PCs may differ, and each slice is decoded by its own. */
+        slice_start(j, p, &x, address, s->type, s->type == 1 ? s->tmvp : p->tmvp);
         if (pane->sps.sao) {
             wr(&x, s->sao_y, 1);
             wr(&x, s->sao_c, 1);
@@ -1476,7 +1485,7 @@ static void put_parameters(coop_join_t *j, output_t *o) {
     wr_ue(&x, 0);
     wr(&x, 1, 1);
     wr_ue(&x, 0);
-    wr(&x, s->tmvp, 1);
+    wr(&x, 1, 1);
     wr(&x, s->strong_intra, 1);
     wr(&x, s->vui_bits > 0, 1);
     if (s->vui_bits > 0) {
