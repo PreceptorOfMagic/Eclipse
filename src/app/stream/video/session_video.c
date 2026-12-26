@@ -4147,6 +4147,7 @@ static bool coop_exact_take_keyframe(uint32_t from) {
     }
     coop_exact.peer_len = n;
     coop_exact.next = frame + 1;
+    coop_exact.stale = frame;     /* only once: what followed it is gone by the time another one is needed */
     return true;
 }
 
