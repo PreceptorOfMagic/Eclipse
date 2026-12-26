@@ -34,6 +34,7 @@ typedef struct stream_link_ops_t {
     void (*request_idr)(void);
     uint32_t (*feature_flags)(void);
     bool (*hdr_metadata)(PSS_HDR_METADATA metadata);
+    bool (*rtt)(uint32_t *rtt, uint32_t *variance);
 } stream_link_ops_t;
 
 /** NULL: moonlight-common-c. Set by the session thread; the ops themselves live as long as the program. */
@@ -138,13 +139,10 @@ static inline bool stream_get_hdr_metadata(PSS_HDR_METADATA metadata) {
     return ops != NULL ? ops->hdr_metadata(metadata) : LiGetHdrMetadata(metadata);
 }
 
-/** False (and zeroes) in a plugin session: only the provider's own connections have a round trip. */
+/** In a plugin session: what the provider last reported. False (and zeroes) until it has. */
 static inline bool stream_get_rtt(uint32_t *rtt, uint32_t *variance) {
-    if (stream_link_get() != NULL) {
-        *rtt = *variance = 0;
-        return false;
-    }
-    return LiGetEstimatedRttInfo(rtt, variance);
+    const stream_link_ops_t *ops = stream_link_get();
+    return ops != NULL ? ops->rtt(rtt, variance) : LiGetEstimatedRttInfo(rtt, variance);
 }
 
 #ifdef __cplusplus

@@ -42,6 +42,9 @@ void plugin_input_presented(unsigned count);
 /** Mastering metadata from the provider for stream_get_hdr_metadata(); NULL when it gave none. */
 void plugin_input_set_hdr_metadata(const SS_HDR_METADATA *metadata);
 
+/** The provider's own measurement of the network, for stream_get_rtt(). Zero until it reports one. */
+void plugin_input_set_rtt(uint32_t rtt, uint32_t variance);
+
 #ifdef __cplusplus
 }
 #endif

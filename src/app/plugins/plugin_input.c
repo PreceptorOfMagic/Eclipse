@@ -49,6 +49,8 @@ static unsigned presented_count;
 static int last_pad;
 static SS_HDR_METADATA hdr;
 static bool hdr_known;
+static uint32_t rtt_ms, rtt_variance_ms;
+static bool rtt_known;
 
 /* All helpers below run with the lock held. */
 
@@ -335,6 +337,15 @@ static bool hdr_metadata(PSS_HDR_METADATA out) {
     return known;
 }
 
+static bool rtt(uint32_t *value, uint32_t *variance) {
+    SDL_AtomicLock(&lock);
+    const bool known = rtt_known;
+    *value = rtt_ms;
+    *variance = rtt_variance_ms;
+    SDL_AtomicUnlock(&lock);
+    return known;
+}
+
 const stream_link_ops_t plugin_input_ops = {
         .mouse_move = mouse_move,
         .mouse_position = mouse_position,
@@ -350,6 +361,7 @@ const stream_link_ops_t plugin_input_ops = {
         .request_idr = request_idr,
         .feature_flags = feature_flags,
         .hdr_metadata = hdr_metadata,
+        .rtt = rtt,
 };
 
 /* ---- the session thread's side ---- */
@@ -367,6 +379,8 @@ void plugin_input_open(bool contacts) {
     presented_count = 0;
     last_pad = 0;
     hdr_known = false;
+    rtt_ms = rtt_variance_ms = 0;
+    rtt_known = false;
     SDL_AtomicUnlock(&lock);
     while (old != NULL) {
         report_t *next = old->next;
@@ -446,5 +460,13 @@ void plugin_input_set_hdr_metadata(const SS_HDR_METADATA *metadata) {
     if (metadata != NULL) {
         hdr = *metadata;
     }
+    SDL_AtomicUnlock(&lock);
+}
+
+void plugin_input_set_rtt(uint32_t rtt, uint32_t variance) {
+    SDL_AtomicLock(&lock);
+    rtt_ms = rtt;
+    rtt_variance_ms = variance;
+    rtt_known = true;
     SDL_AtomicUnlock(&lock);
 }

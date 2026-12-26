@@ -17,7 +17,7 @@ cmake ... -DECLIPSE_STREAMING_PLUGINS=$PWD/build/plugin-manager
 
 Without `ECLIPSE_STREAMING_PLUGINS` (the default) nothing here is compiled and the app has no plugin support. The SDK
 is fetched at a pinned commit, never copied into this repository. For Android, `scripts/android/build_apk.sh
---plugins <dir>` does all of it.
+--plugins src/coop-plugin/bindings` does all of it, the co-op plugin included.
 
 ## Installing
 
@@ -71,6 +71,9 @@ controllers that play there; one may be on both) and, when the user set one, `vo
 `"audio":{"rate":48000,"channels":2}` lets the app open its sound output before the stream starts. Without it the
 output opens at the first block.
 
+A `negotiate` that fails may write the `error` message below instead of a reply, and the user is shown its text. The
+SDK has no way to say why.
+
 ### Reports to the provider
 
 | Report | Addition |
@@ -92,6 +95,7 @@ result is -1 for a kind or values the app does not understand; the stream goes o
 | `led` | `pad`, `r`, `g`, `b` |
 | `motion` | `pad`, `sensor`, `rate`: start or stop (0) a motion sensor |
 | `hdr` | `enabled` and optionally `metadata`: `red_x` ... `white_y`, `max_luminance`, `min_luminance`, `max_cll`, `max_fall`, in the units of `SS_HDR_METADATA`. Only after `start` |
+| `stats` | about once a second, for the statistics overlay, each optional: `rtt_ms` with `rtt_variance_ms`; `dropped`, pictures the network lost since the last one; `host_10us` with `submitted`, the sum of the PC's processing times (in 1/10 ms) and the pictures it is for |
 | `notice` | `text` shown over the picture; empty hides it |
 | `error` | `text`: why the stream is about to fail, shown to the user |
 

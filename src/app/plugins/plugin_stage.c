@@ -14,8 +14,11 @@
 #define PATH_LIMIT 1024
 #define BINDING_LIMIT 65536     /* the manager's own limit */
 
-/** The "id" of a binding. Only names that stay inside the directory. */
-static bool binding_id(const char *path, char *id, size_t size) {
+/**
+ * What the library of a binding is called: its "library" when it shares another binding's, otherwise its own "id".
+ * Only names that stay inside the directory.
+ */
+static bool binding_library(const char *path, char *id, size_t size) {
     FILE *file = fopen(path, "rb");
     char *text = file != NULL ? malloc(BINDING_LIMIT + 1) : NULL;
     size_t length = 0;
@@ -27,7 +30,8 @@ static bool binding_id(const char *path, char *id, size_t size) {
     }
     const plugin_json_value_t root = {text, length};
     const bool ok = text != NULL && length <= BINDING_LIMIT && plugin_json_valid(text, length) &&
-                    plugin_json_copy(plugin_json_get(root, "id"), id, size) && id[0] != '\0' && id[0] != '.' &&
+                    (plugin_json_copy(plugin_json_get(root, "library"), id, size) ||
+                     plugin_json_copy(plugin_json_get(root, "id"), id, size)) && id[0] != '\0' && id[0] != '.' &&
                     strchr(id, '/') == NULL;
     free(text);
     return ok;
@@ -76,7 +80,7 @@ bool plugin_stage(const char *directory, const char *libraries) {
         }
         char binding[PATH_LIMIT], id[256], from[PATH_LIMIT], to[PATH_LIMIT];
         if ((size_t) snprintf(binding, sizeof(binding), "%s/%s", directory, entry->d_name) >= sizeof(binding) ||
-            !binding_id(binding, id, sizeof(id)) ||
+            !binding_library(binding, id, sizeof(id)) ||
             (size_t) snprintf(from, sizeof(from), "%s/lib%s.so", libraries, id) >= sizeof(from) ||
             (size_t) snprintf(to, sizeof(to), "%s/%s.so", directory, id) >= sizeof(to)) {
             commons_log_warn("Plugins", "%s is not a usable binding", entry->d_name);

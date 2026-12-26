@@ -9,6 +9,8 @@
 
 #include "app.h"
 #include "app_launch.h"
+#include "backend/pcmanager.h"
+#include "backend/pcmanager/priv.h"
 #include "logging.h"
 #include "plugins/plugin_host.h"
 #include "stream/session.h"
@@ -337,10 +339,19 @@ bool app_bus_post(app_t *app, bus_actionfunc action, void *data) {
     return room;
 }
 
-/* There is no UI thread to wait for, and waiting for the session thread would deadlock its own join. */
+/* There is no UI thread to wait for, and waiting for the session thread would deadlock its own join. The list of PCs
+ * insists on the thread that owns it, so for the length of the action that is this one. */
 bool app_bus_post_sync(app_t *app, bus_actionfunc action, void *data) {
     (void) app;
+    pcmanager_t *manager = pcmanager;
+    const SDL_threadID owner = manager != NULL ? manager->thread_id : 0;
+    if (manager != NULL) {
+        manager->thread_id = SDL_ThreadID();
+    }
     action(data);
+    if (manager != NULL) {
+        manager->thread_id = owner;
+    }
     return true;
 }
 

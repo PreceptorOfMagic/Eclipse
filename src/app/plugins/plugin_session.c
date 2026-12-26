@@ -394,6 +394,10 @@ plugin_result_t plugin_session_run(const char *request, size_t length, const plu
                                   handoff.text.length, write_reply, &reply);
     if (rc != 0 || reply.text.failed) {
         commons_log_error("Plugins", "The session provider could not agree on a stream (%d)", rc);
+        const plugin_json_value_t why = {reply.text.data, reply.text.length};
+        if (!reply.text.failed && why.length > 0 && plugin_json_valid(why.text, why.length) && plugin_json_is_object(why)) {
+            sink->message(sink->context, why);
+        }
         result = PLUGIN_REFUSED;
         goto done;
     }
