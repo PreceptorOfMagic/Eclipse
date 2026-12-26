@@ -3,6 +3,7 @@
  * rules this path obeys.
  */
 #include "coop_pointer.h"
+#include "stream/stream_link.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -249,16 +250,16 @@ static void send_position(int pane, int x, int y, int w, int h) {
     if (pane == PANE_PEER) {
         coop_input_send_mouse_position(x, y, w, h);
     } else {
-        LiSendMousePositionEvent((short) x, (short) y, (short) w, (short) h);
+        stream_send_mouse_position((short) x, (short) y, (short) w, (short) h);
     }
 }
 
 static void send_scroll_local(int vertical, int horizontal) {
     if (vertical != 0) {
-        LiSendScrollEvent((signed char) vertical);
+        stream_send_scroll((signed char) vertical);
     }
     if (horizontal != 0) {
-        LiSendHScrollEvent((signed char) horizontal);
+        stream_send_hscroll((signed char) horizontal);
     }
 }
 
@@ -288,7 +289,7 @@ static bool peer_reachable(void) {
 
 void coop_pointer_position(int x, int y, int ref_w, int ref_h) {
     if (!split_active || ref_w <= 1 || ref_h <= 1 || !peer_reachable()) {
-        LiSendMousePositionEvent((short) x, (short) y, (short) ref_w, (short) ref_h);
+        stream_send_mouse_position((short) x, (short) y, (short) ref_w, (short) ref_h);
         return;
     }
     if (local_pane >= 0 && !local_input_pointer_is_real()) {
@@ -341,7 +342,7 @@ void coop_pointer_position(int x, int y, int ref_w, int ref_h) {
 
 void coop_pointer_button(int action, int button) {
     if (!split_active || !peer_reachable()) {
-        LiSendMouseButtonEvent((char) action, button);
+        stream_send_mouse_button((char) action, button);
         return;
     }
     if (cur_pane == local_pane) {
@@ -357,7 +358,7 @@ void coop_pointer_button(int action, int button) {
     if (cur_pane == PANE_PEER) {
         coop_input_send_mouse_button(action, button);
     } else {
-        LiSendMouseButtonEvent((char) action, button);
+        stream_send_mouse_button((char) action, button);
     }
     if (button > 0 && button < 32) {
         if (action == BUTTON_ACTION_PRESS) {
@@ -380,7 +381,7 @@ void coop_pointer_scroll_high_res(int amount) {
     if (!split_active || cur_pane != PANE_PEER || !peer_reachable()) {
         peer_scroll_hires = 0;
         if (amount != 0) {
-            LiSendHighResScrollEvent((short) amount);
+            stream_send_high_res_scroll((short) amount);
         }
         return;
     }

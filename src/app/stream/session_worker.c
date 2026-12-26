@@ -36,7 +36,7 @@
 
 /* ---- SUPPORT LOGS (2026-09-30): the stream's setup and its end, in words, for a log read blind ---- */
 
-static const char *interrupt_reason_text(streaming_interrupt_reason_t reason) {
+const char *session_interrupt_reason_text(streaming_interrupt_reason_t reason) {
     switch (reason) {
         case STREAMING_INTERRUPT_USER:
             return "stopped by the user";
@@ -94,32 +94,39 @@ static void session_log_start(const session_t *session, const SERVER_DATA *serve
                      session->config.local_audio ? "yes" : "no", session->config.sops ? "yes" : "no");
 }
 
-/** This PC's stream volumes (backend/types.h stream_volume_t), for a host that can set them. Never for the PC this
- *  runs on: its speakers are the ones being listened to. */
-static void apply_stream_volume(GS_CLIENT client, const SERVER_DATA *server) {
+bool session_stream_volume(const SERVER_DATA *server, int *pc, char *programs, size_t size) {
     uuidstr_t id;
     uuidstr_fromstr(&id, server->uuid);
     const pclist_t *node = pcmanager_node(pcmanager, &id);
+    programs[0] = '\0';
     if (node == NULL || (server->umbraCaps & UMBRA_CAP_STREAM_VOLUME) == 0 ||
         local_host_is_this_pc(server->serverInfo.address)) {
-        return;
+        return false;
     }
-    char programs[640] = "";
     size_t used = 0;
     for (int i = 0; i < node->volume.program_count; ++i) {
         char item[STREAM_VOLUME_NAME_MAX + 8];
         const int n = snprintf(item, sizeof(item), "%s%s:%d", used > 0 ? "|" : "", node->volume.programs[i].name,
                                node->volume.programs[i].level);
-        if (n <= 0 || used + (size_t) n >= sizeof(programs)) {
+        if (n <= 0 || used + (size_t) n >= size) {
             commons_log_warn("Session", "Stream volume: no room for %s", node->volume.programs[i].name);
             continue;
         }
         memcpy(programs + used, item, (size_t) n + 1);
         used += (size_t) n;
     }
-    const int pc = stream_volume_get(&node->volume, "");
+    *pc = stream_volume_get(&node->volume, "");
+    return true;
+}
+
+static void apply_stream_volume(GS_CLIENT client, const SERVER_DATA *server) {
+    char programs[STREAM_VOLUME_LIST_MAX];
+    int pc;
+    if (!session_stream_volume(server, &pc, programs, sizeof(programs))) {
+        return;
+    }
     gs_set_stream_volume(client, pc, programs);
-    if (pc >= 0 || used > 0) {
+    if (pc >= 0 || programs[0] != '\0') {
         commons_log_info("Session", "Stream volume asked for: PC %d%% (-1 = unchanged), programs [%s]", pc, programs);
     }
 }
@@ -127,7 +134,7 @@ static void apply_stream_volume(GS_CLIENT client, const SERVER_DATA *server) {
 /* THE HOST'S SIDE OF THE STORY (Umbra /umbralog): the encoder, capture, audio and display lines that explain a
  * failure are only in the host's log -- e.g. 2026-09-29 "hevc_amf: dynamic range not supported" behind a TV's
  * "no video traffic". Fetched into the kept log at the end of every stream, so the one file a user sends has it. */
-static void session_log_host(GS_CLIENT client, const SERVER_DATA *server) {
+void session_log_host(GS_CLIENT client, const SERVER_DATA *server) {
     if (!diag_logs_active() || client == NULL || server == NULL) {
         return;
     }
@@ -163,7 +170,7 @@ static void session_log_end(const session_t *session, int start_result, Uint32 s
         commons_log_info("Session", "Session end: FAILED TO START after %.1f s (moonlight %d)", secs, start_result);
     } else {
         commons_log_info("Session", "Session end after %.1f s: %s; connection %s%s%s", secs,
-                         session->interrupted ? interrupt_reason_text(session->interrupt_reason) : "not interrupted",
+                         session->interrupted ? session_interrupt_reason_text(session->interrupt_reason) : "not interrupted",
                          session->conn_error_set ? "error " : "closed normally",
                          session->conn_error_set ? conn_error_text(session->conn_error) : "",
                          session->quitapp ? "; app quit on the host" : "");

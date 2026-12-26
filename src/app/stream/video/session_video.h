@@ -4,6 +4,8 @@
 #include <stdbool.h>
 
 extern struct VIDEO_STATS vdec_summary_stats;
+/** Set with the next unit when it is decoded but never shown (plugin sessions): the statistics leave it out. */
+extern bool vdec_unit_hidden;
 extern struct VIDEO_INFO vdec_stream_info;
 extern struct AUDIO_INFO audio_stream_info;
 
@@ -27,6 +29,10 @@ bool coop_composite_started(void);
 /** The two PCs' encoders do not match, so their halves cannot make one picture (coop_poc_params_mismatch()). Set at
  *  the first pair of pictures that shows it, for the whole session. */
 bool coop_pictures_incompatible(void);
+
+/** Join the next co-op session's halves so that hosts need no co-op encoder settings (coop_join.h), at the price of
+ *  three pictures decoded per shown one. Off unless asked for; call before the stream starts. */
+void coop_exact_join_want(bool wanted);
 
 /** How long the co-op start waits for the second PC's first live frame before it gives up with the co-op error.
  *  Was 30 s, but nothing waited that long: the primary host dropped the stream after ~8 s without pings. Measured

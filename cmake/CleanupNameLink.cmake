@@ -18,7 +18,7 @@ foreach (FOUND_LIB ${FOUND_LIBS})
         file(REMOVE ${FOUND_LIB})
     else ()
         get_soname(${FOUND_LIB})
-        if (NOT SONAME STREQUAL LIB_BASENAME)
+        if (SONAME AND NOT SONAME STREQUAL LIB_BASENAME)    # a plugin has none
             message("Rename ${LIB_BASENAME} => ${SONAME}")
             file(RENAME ${FOUND_LIB} ${LIB_DIRNAME}/${SONAME})
         endif ()

@@ -92,6 +92,14 @@ set(FEATURE_INPUT_EVMOUSE OFF)
 set(FEATURE_INPUT_LIBCEC ON)
 set(FEATURE_EMBEDDED_SHELL OFF)
 set(FEATURE_WINDOW_FULLSCREEN_DESKTOP ON)
+# Plugins of the streaming SDK (src/app/plugins/README.md). Off without ECLIPSE_STREAMING_PLUGINS, the directory
+# scripts/plugins/build_manager.sh makes: include/ with the SDK's C headers and lib/libstreaming_plugins.so.
+set(ECLIPSE_STREAMING_PLUGINS "" CACHE PATH "Built streaming SDK plugin manager; empty builds without plugins")
+if (ECLIPSE_STREAMING_PLUGINS)
+    set(FEATURE_PLUGINS ON)
+else ()
+    set(FEATURE_PLUGINS OFF)
+endif ()
 
 include(LintOptions)
 

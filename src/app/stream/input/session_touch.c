@@ -1,4 +1,5 @@
 #include "stream/input/session_input.h"
+#include "stream/stream_link.h"
 
 void stream_input_handle_touch(const stream_input_t *input, const SDL_TouchFingerEvent *event) {
     if (input->view_only) {
@@ -18,5 +19,5 @@ void stream_input_handle_touch(const stream_input_t *input, const SDL_TouchFinge
         default:
             return;
     }
-    LiSendTouchEvent(type, event->fingerId, event->x, event->y, event->pressure, 0, 0, 0);
+    stream_send_touch(type, event->fingerId, event->x, event->y, event->pressure, 0, 0, 0);
 }

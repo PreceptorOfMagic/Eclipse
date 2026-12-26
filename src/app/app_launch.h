@@ -46,6 +46,15 @@ bool app_launch_local_pane_first(void);
 void app_launch_set_local_pane(bool active, bool vertical, bool local_first);
 
 /**
+ * CO-OP THROUGH A PLUGIN (src/app/plugins): this launch asked for co-op and the installed session provider runs it.
+ * As with the local pane above, app_launch_coop_requested() is FALSE in such a session on purpose: the plugin owns
+ * both connections, splices and mixes, and this process plays one finished stream. Decided when the session is
+ * created (session.c) and valid until the next one.
+ */
+bool app_launch_plugin_coop(void);
+void app_launch_set_plugin_coop(bool active);
+
+/**
  * HOST MONITOR OFF for the launch about to start (app_settings.h host_monitor_mode). Called at every
  * user-started launch with what the user picked: @p chose_off is the "host monitor off" start button, and
  * only counts in CHOOSE mode -- OFF and ON answer for every launch. Published in the environment, like the

@@ -6,6 +6,7 @@
 #include "backend/pcmanager.h"
 #include "backend/types.h"
 #include "stream/session.h"
+#include "stream/stream_link.h"
 #include "stream/input/keyboard_input.h"
 #include "ui/launcher/apps.controller.h"
 #include "logging.h"
@@ -215,7 +216,7 @@ static void pin_seq_timer_cb(lv_timer_t *timer) {
      * KEYEVENTF_UNICODE, so no layout is involved. The key-code path is the fallback
      * for a host that does not implement the text channel. */
     if (app_configuration->pin_type_as_text) {
-        LiSendUtf8TextEvent(ctx->text, (unsigned int) ctx->text_len);
+        stream_send_text(ctx->text, (unsigned int) ctx->text_len);
     } else {
         for (int i = 0; i < ctx->text_len; i++) {
             send_char(input, ctx->text[i]);
@@ -257,7 +258,7 @@ static void pin_seq_timer_cb(lv_timer_t *timer) {
      * A co-op launch negotiates its own half-height mode anyway, so the HDR renegotiation
      * this step buys is worth strictly less here than the sign-in it destroys. */
     if (!app_configuration->hdr || !app_configuration->pin_hdr_relaunch ||
-        app_launch_coop_requested() || app_launch_local_pane()) {
+        app_launch_coop_requested() || app_launch_local_pane() || app_launch_plugin_coop()) {
         lv_timer_del(timer);
         free(ctx);
         return;

@@ -177,6 +177,20 @@ index 0000000000000000000000000000000000000000..1480852e9617121f8acce87f81cdb292
 +
 +    void *context;
 +} SS4S_HostRender;
+diff --git a/include/ss4s/video.h b/include/ss4s/video.h
+index 6049d70d74906e756a0bd9d77c4cd5414fd1f8a7..db9cd2b6b38ab935b60b89d10e13dd19740c4c79 100644
+--- a/include/ss4s/video.h
++++ b/include/ss4s/video.h
+@@ -35,6 +35,9 @@ typedef enum SS4S_VideoFeedFlags {
+     SS4S_VIDEO_FEED_DATA_FRAME_START = 1 << 0,
+     SS4S_VIDEO_FEED_DATA_FRAME_END = 1 << 1,
+     SS4S_VIDEO_FEED_DATA_KEYFRAME = 1 << 2,
++    /* Only there for later pictures to refer to (H.265 pic_output_flag 0): never to be shown. For modules whose
++     * decoder returns such pictures all the same; the others need not look at it. */
++    SS4S_VIDEO_FEED_DATA_HIDDEN = 1 << 3,
+ } SS4S_VideoFeedFlags;
+ 
+ typedef struct SS4S_VideoInfo {
 diff --git a/modules/CMakeLists.txt b/modules/CMakeLists.txt
 index 835f47d2384f1b31dd53c20c2e74bb300eede2cb..c8229b1350dddbba78fa9ecf217444c9ae75edb5 100644
 --- a/modules/CMakeLists.txt
@@ -261,10 +275,10 @@ index 0000000000000000000000000000000000000000..38d1acae782526a7701fe2d28ae0bc49
 +target_link_libraries(${SS4S_MODULE_TARGET} PRIVATE ${SDL2_LIBRARIES} mediandk android log)
 diff --git a/modules/android/mediacodec.c b/modules/android/mediacodec.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4190b8625
+index 0000000000000000000000000000000000000000..48db9a3cf153079daf8e7f61f3109abf25969f08
 --- /dev/null
 +++ b/modules/android/mediacodec.c
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,919 @@
 +/*
 + * SS4S video module: Android MediaCodec, for Android TV devices (the NVIDIA Shield first).
 + *
@@ -375,7 +389,8 @@ index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4
 +    uint64_t restart_failing_since; /* a restart failed (MonotonicUs), 0 when the decoder is running */
 +
 +    ParamSets params;              /* the last parameter sets sent as codec config */
-+    unsigned long fed, rendered, dropped_output, lost_input, errors;
++    uint64_t last_pts;
++    unsigned long fed, rendered, hidden, dropped_output, lost_input, errors;
 +};
 +
 +static void LogMsg(SS4S_LogLevel level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -779,6 +794,26 @@ index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4
 +    return true;
 +}
 +
++/* A picture that must not be shown carries this bit in its presentation time, all other pictures have it clear.
++ * Decoders hand the time back unchanged; Android's own H.265 decoder also hands back pictures whose
++ * pic_output_flag is 0 (it parses the flag and does nothing with it), and only the time tells them apart. */
++#define PTS_HIDDEN 1u
++
++/* The next decoded picture that is to be shown, or dequeueOutputBuffer's negative answer. */
++static ssize_t NextPicture(SS4S_VideoInstance *instance, AMediaCodecBufferInfo *info, int64_t wait_us) {
++    for (;;) {
++        const ssize_t index = AMediaCodec_dequeueOutputBuffer(instance->mc, info, wait_us);
++        if (index < 0 || ((uint64_t) info->presentationTimeUs & PTS_HIDDEN) == 0) {
++            return index;
++        }
++        AMediaCodec_releaseOutputBuffer(instance->mc, (size_t) index, false);
++        instance->hidden++;
++        if (atomic_load(&instance->stop)) {
++            return AMEDIACODEC_INFO_TRY_AGAIN_LATER;
++        }
++    }
++}
++
 +/* Render each decoded picture as soon as it exists. When several are waiting at once -- the decoder caught up
 + * after a stall -- only the newest is shown: showing the others would only add their age to every later
 + * picture. Moonlight for Android's "lowest latency" frame pacing does the same. */
@@ -786,7 +821,7 @@ index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4
 +    SS4S_VideoInstance *instance = arg;
 +    while (!atomic_load(&instance->stop)) {
 +        AMediaCodecBufferInfo info;
-+        ssize_t index = AMediaCodec_dequeueOutputBuffer(instance->mc, &info, OUTPUT_WAIT_US);
++        ssize_t index = NextPicture(instance, &info, OUTPUT_WAIT_US);
 +        if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
 +            AMediaFormat *format = AMediaCodec_getOutputFormat(instance->mc);
 +            if (format != NULL) {
@@ -800,7 +835,7 @@ index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4
 +        }
 +        for (;;) {
 +            AMediaCodecBufferInfo next;
-+            ssize_t newer = AMediaCodec_dequeueOutputBuffer(instance->mc, &next, 0);
++            ssize_t newer = NextPicture(instance, &next, 0);
 +            if (newer < 0) {
 +                break;
 +            }
@@ -1011,7 +1046,14 @@ index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4
 +        pthread_mutex_unlock(&instance->lock);
 +        return SS4S_VIDEO_FEED_REQUEST_KEYFRAME;
 +    }
-+    const uint64_t pts = MonotonicUs();
++    uint64_t pts = MonotonicUs() & ~(uint64_t) PTS_HIDDEN;
++    if (pts <= instance->last_pts) {
++        pts = (instance->last_pts & ~(uint64_t) PTS_HIDDEN) + 2;
++    }
++    if ((flags & SS4S_VIDEO_FEED_DATA_HIDDEN) != 0) {
++        pts |= PTS_HIDDEN;
++    }
++    instance->last_pts = pts;
 +    size_t offset = 0;
 +    const size_t params = LeadingParameterSets(instance->codec, data, size);
 +    if (params > 0 && params < size) {
@@ -1100,8 +1142,8 @@ index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4
 +    pthread_mutex_lock(&instance->lock);
 +    StopCodecLocked(instance);
 +    pthread_mutex_unlock(&instance->lock);
-+    LogMsg(SS4S_LogLevelInfo, "Closed: fed %lu, rendered %lu, older pictures skipped %lu, input lost %lu, errors %lu",
-+           instance->fed, instance->rendered, instance->dropped_output, instance->lost_input, instance->errors);
++    LogMsg(SS4S_LogLevelInfo, "Closed: fed %lu, rendered %lu, not for showing %lu, older pictures skipped %lu, input lost %lu, errors %lu",
++           instance->fed, instance->rendered, instance->hidden, instance->dropped_output, instance->lost_input, instance->errors);
 +    if (instance->window != NULL) {
 +        ANativeWindow_release(instance->window);
 +    }

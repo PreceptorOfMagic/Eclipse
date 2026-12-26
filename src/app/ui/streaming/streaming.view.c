@@ -28,7 +28,7 @@ lv_obj_t *streaming_scene_create(lv_fragment_t *self, lv_obj_t *parent) {
     lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_align(hint, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    const char *tip = hints_obtain(app_launch_coop_requested(), app_configuration->hdr);
+    const char *tip = hints_obtain(app_launch_coop_requested() || app_launch_plugin_coop(), app_configuration->hdr);
     if (tip != NULL) {
         lv_label_set_text_fmt(hint, locstr("Hint: %s"), tip);
     } else {

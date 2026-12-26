@@ -3,6 +3,7 @@
 #include <Limelight.h>
 
 #include "stream/input/session_input.h"
+#include "stream/stream_link.h"
 
 #include "util/bus.h"
 #include "util/user_event.h"
@@ -387,7 +388,7 @@ void stream_input_handle_csensor(stream_input_t *input, const SDL_ControllerSens
                                        event->data[0], event->data[1], event->data[2]);
                 const int primary_slot = coop_input_primary_slot(gamepad->gs_id);
                 if (primary_slot >= 0) {
-                    LiSendControllerMotionEvent((uint16_t) primary_slot, LI_MOTION_TYPE_ACCEL,
+                    stream_send_pad_motion((uint16_t) primary_slot, LI_MOTION_TYPE_ACCEL,
                                                 event->data[0], event->data[1], event->data[2]);
                 }
             }
@@ -405,7 +406,7 @@ void stream_input_handle_csensor(stream_input_t *input, const SDL_ControllerSens
                                        LI_MOTION_TYPE_GYRO, event->timestamp, x, y, z);
                 const int primary_slot = coop_input_primary_slot(gamepad->gs_id);
                 if (primary_slot >= 0) {
-                    LiSendControllerMotionEvent((uint16_t) primary_slot,
+                    stream_send_pad_motion((uint16_t) primary_slot,
                                                 LI_MOTION_TYPE_GYRO, x, y, z);
                 }
             }
@@ -448,7 +449,7 @@ void stream_input_handle_ctouchpad(stream_input_t *input, const SDL_ControllerTo
     }
     const int primary_slot = coop_input_primary_slot(gamepad->gs_id);
     if (primary_slot >= 0) {
-        LiSendControllerTouchEvent((uint16_t) primary_slot, event_type,
+        stream_send_pad_touch((uint16_t) primary_slot, event_type,
                                    event->finger, event->x, event->y,
                                    event->pressure);
     }
@@ -516,7 +517,7 @@ void stream_input_send_gamepad_arrive(stream_input_t *input, app_gamepad_state_t
     const uint16_t active_mask = (uint16_t) input->input->activeGamepadMask;
     const int primary_slot = coop_input_primary_slot(gamepad->gs_id);
     if (primary_slot >= 0) {
-        LiSendControllerArrivalEvent((uint16_t) primary_slot,
+        stream_send_pad_arrival((uint16_t) primary_slot,
                                      coop_input_primary_mask(active_mask), type, 0xFFFFFFFF,
                                      capabilities);
     }
@@ -626,7 +627,7 @@ static void stream_input_send_gamepad_remove(stream_input_t *input, app_gamepad_
     commons_log_info("Input", "Controller %d removed", gamepad->gs_id);
     const int primary_slot = coop_input_primary_slot(gamepad->gs_id);
     if (primary_slot >= 0) {
-        LiSendMultiControllerEvent((uint16_t) primary_slot,
+        stream_send_pad_state((uint16_t) primary_slot,
                                    coop_input_primary_mask(active_mask),
                                    0, 0, 0, 0, 0, 0, 0);
     }
@@ -671,7 +672,7 @@ static void send_primary_controller(stream_input_t *input, const app_gamepad_sta
         return;
     }
     const uint16_t active_mask = (uint16_t) input->input->activeGamepadMask;
-    LiSendMultiControllerEvent((uint16_t) primary_slot,
+    stream_send_pad_state((uint16_t) primary_slot,
                                coop_input_primary_mask(active_mask), buttons,
                                left_trigger, right_trigger, lx, ly, rx, ry);
 }

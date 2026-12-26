@@ -8,6 +8,7 @@
 #
 #   --abi <abi>      arm64-v8a | armeabi-v7a | x86_64 (repeatable; default: all three)
 #   --api <level>    minimum Android API level (default 28, matches deploy/android minSdk)
+#   --plugins        also the streaming SDK's plugin manager and the OpenSSL it needs (scripts/plugins)
 #   --clean          rebuild every step even when its stamp is current
 #
 # Environment: ANDROID_NDK_HOME (or ANDROID_NDK_ROOT / ANDROID_NDK_LATEST_HOME), ECLIPSE_ANDROID_DEPS
@@ -20,12 +21,14 @@ DL="$OUT/downloads"
 API=28
 ABIS=()
 CLEAN=0
+PLUGINS=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --abi) ABIS+=("$2"); shift 2 ;;
         --api) API="$2"; shift 2 ;;
+        --plugins) PLUGINS=1; shift ;;
         --clean) CLEAN=1; shift ;;
-        *) echo "usage: $0 [--abi <abi>]... [--api <level>] [--clean]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--abi <abi>]... [--api <level>] [--plugins] [--clean]" >&2; exit 2 ;;
     esac
 done
 [ ${#ABIS[@]} -gt 0 ] || ABIS=(arm64-v8a armeabi-v7a x86_64)
@@ -59,7 +62,12 @@ URL[expat]=https://github.com/libexpat/libexpat/releases/download/R_2_9_0/expat-
 SHA[expat]=1e6371862cc31999b368c3b89b49994f0677e1bab5f1b2b85ae3741f5d803051
 URL[freetype]=https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz
 SHA[freetype]=36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f
+# Only with --plugins, and only for the plugin manager: everything else uses mbedTLS.
+URL[openssl]=https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+SHA[openssl]=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+SHA[plugins]="$(sha256sum "$ROOT/scripts/plugins/build_manager.sh" | cut -d' ' -f1)"
 STEPS=(mbedtls curl opus inih expat freetype sdl2 sdl2image)
+[ "$PLUGINS" = 0 ] || STEPS+=(openssl plugins)
 CURL_PATCH="$ROOT/scripts/linux/portable/patches/curl-8.22.0-mbedtls-pem-key-blob.patch"
 SDL_PATCHES=("$ROOT/scripts/android/patches/sdl2-2.32.10-android-audio-hotplug.patch"
              "$ROOT/scripts/android/patches/sdl2-2.32.10-android-tv-remote.patch"
@@ -198,6 +206,28 @@ step_sdl2image() {   # PNG/JPEG via the built-in stb decoder: no libpng/libjpeg 
         -DSDL2IMAGE_BACKEND_STB=ON -DSDL2IMAGE_PNG=ON -DSDL2IMAGE_JPG=ON -DSDL2IMAGE_AVIF=OFF -DSDL2IMAGE_JXL=OFF \
         -DSDL2IMAGE_TIF=OFF -DSDL2IMAGE_WEBP=OFF -DSDL2IMAGE_SVG=OFF -DSDL2IMAGE_SAMPLES=OFF -DSDL2IMAGE_TESTS=OFF \
         -DSDL2_DIR="$OUT/$abi/lib/cmake/SDL2"
+}
+
+step_openssl() {   # static libcrypto and libssl in a prefix of their own, so no other step can pick them up
+    local abi=$1 d target; d="$(unpack openssl "$abi")"
+    case "$abi" in
+        arm64-v8a) target=android-arm64 ;;
+        armeabi-v7a) target=android-arm ;;
+        x86_64) target=android-x86_64 ;;
+        *) die "no OpenSSL target for $abi" ;;
+    esac
+    (
+        cd "$d"
+        export ANDROID_NDK_ROOT="$NDK" PATH="$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin):$PATH"
+        ./Configure "$target" -D__ANDROID_API__="$API" no-shared no-tests no-apps no-docs no-engine no-module \
+            --prefix="$OUT/$abi/openssl" --libdir=lib --openssldir=/system/etc/security "-ffile-prefix-map=$OUT=/deps"
+        make -j "$JOBS" build_libs
+        make install_dev
+    ) >"$d/_build.log" 2>&1 || { tail -60 "$d/_build.log"; die "OpenSSL failed for $abi"; }
+}
+step_plugins() {   # -> $OUT/<abi>/plugin-manager, what CMake takes as ECLIPSE_STREAMING_PLUGINS
+    ANDROID_NDK_HOME="$NDK" "$ROOT/scripts/plugins/build_manager.sh" --out "$OUT/$1/plugin-manager" \
+        --android "$1" --openssl "$OUT/$1/openssl"
 }
 
 for abi in "${ABIS[@]}"; do

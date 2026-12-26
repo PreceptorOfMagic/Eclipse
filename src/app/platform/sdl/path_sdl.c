@@ -78,6 +78,13 @@ char *path_assets() {
     return path;
 }
 
+char *path_plugins(void) {
+    char *base = path_assets();     /* the program's own directory */
+    char *plugins = base != NULL ? path_join(base, "plugins") : NULL;
+    free(base);
+    return plugins;
+}
+
 char *path_pref(bool *persistent) {
     char *sdl_path = SDL_GetPrefPath("com.limelight", "moonlight-tv");
     if (sdl_path == NULL) {
