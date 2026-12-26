@@ -9,6 +9,8 @@
 # Failing the build is the only point at which the next one is cheap to find.
 #
 # Usage: cmake -DNM=<nm> -DBIN=<executable> -DALLOW=<comma-separated names> -P <this file>
+# Script mode (-P) starts with no policies set, and without this one CMake 3.28 rejects IN_LIST below.
+cmake_policy(SET CMP0057 NEW)
 if (NOT NM OR NOT BIN)
     message(FATAL_ERROR "CheckExecutableExports: NM and BIN are required")
 endif ()

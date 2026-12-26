@@ -514,6 +514,20 @@ static bool coop_secondary_apply_stream_geometry(struct app_t *app, FILE *log) {
      * session_config_init() will then apply the same co-op split to both roles. */
     app_configuration->stream.width = (int) width;
     app_configuration->stream.height = (int) height;
+    /* Rate and bitrate come from the saved settings in both processes, unless the first one was started with others
+     * (src/coop-plugin): then it says so here. */
+    const char *fps_text = getenv("COOP_STREAM_FPS");
+    const char *kbps_text = getenv("COOP_STREAM_KBPS");
+    const int fps = fps_text != NULL ? atoi(fps_text) : 0;
+    const int kbps = kbps_text != NULL ? atoi(kbps_text) : 0;
+    if (fps > 0 && fps != app_configuration->stream.fps) {
+        app_configuration->stream.fps = fps;
+        app_configuration->stream.clientRefreshRateX100 = 0;
+    }
+    if (kbps > 0) {
+        app_configuration->stream.bitrate = kbps;
+        app_configuration->stream_bitrate_defaulted = false;
+    }
     settings_refresh_auto_bitrate(app_configuration, &app->ss4s.video_cap);
     if (log != NULL) {
         fprintf(log, "inherited primary stream geometry %ldx%ld\n", width, height);

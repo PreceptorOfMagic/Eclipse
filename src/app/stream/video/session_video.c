@@ -4232,16 +4232,19 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         const unsigned char *vt_mine = NULL;
         size_t vt_mine_len = 0;
         for (size_t i = 0; i + 5 < length; ++i) {
-            if (buffer[i] == 0 && buffer[i+1] == 0 && buffer[i+2] == 0 && buffer[i+3] == 1) {
-                if ((int) ((buffer[i+4] >> 1) & 0x3F) <= 31) {
-                    vt_mine = buffer + i + 4;
-                    size_t j = i + 4;
+            /* Three- or four-byte start codes: see the walk that builds the picture, below. */
+            if (buffer[i] == 0 && buffer[i+1] == 0 && (buffer[i+2] == 1 || (buffer[i+2] == 0 && buffer[i+3] == 1))) {
+                const size_t start = i + (buffer[i+2] == 1 ? 3 : 4);
+                if ((int) ((buffer[start] >> 1) & 0x3F) <= 31) {
+                    vt_mine = buffer + start;
+                    size_t j = start;
                     while (j + 4 <= length &&
-                           !(buffer[j] == 0 && buffer[j+1] == 0 && buffer[j+2] == 0 && buffer[j+3] == 1)) { j++; }
-                    vt_mine_len = ((j + 4 <= length) ? j : length) - (i + 4);
+                           !(buffer[j] == 0 && buffer[j+1] == 0 &&
+                             (buffer[j+2] == 1 || (buffer[j+2] == 0 && buffer[j+3] == 1)))) { j++; }
+                    vt_mine_len = ((j + 4 <= length) ? j : length) - start;
                     break;
                 }
-                i += 3;
+                i = start - 1;
             }
         }
         const int vt_mine_type = (vt_mine != NULL) ? (int) ((vt_mine[0] >> 1) & 0x3F) : -1;
@@ -4645,13 +4648,16 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
                 const size_t srclen = (side && vt_have_peer) ? vt_peer_len : length;
                 size_t pos = 0;
                 while (pos + 4 <= srclen && ok) {
-                    size_t next = pos + 4;
+                    /* Start codes are four bytes from hardware encoders. x265 writes three before a slice that
+                     * follows its SEI, and an IDR slice missed for that leaves a picture with no slices at all. */
+                    const size_t code = srcbuf[pos + 2] == 1 ? 3 : 4;
+                    size_t next = pos + code;
                     while (next + 4 <= srclen &&
                            !(srcbuf[next] == 0 && srcbuf[next+1] == 0 &&
-                             srcbuf[next+2] == 0 && srcbuf[next+3] == 1)) { next++; }
+                             (srcbuf[next+2] == 1 || (srcbuf[next+2] == 0 && srcbuf[next+3] == 1)))) { next++; }
                     const size_t end = (next + 4 <= srclen) ? next : srclen;
-                    const unsigned char *nal = srcbuf + pos + 4;
-                    size_t nlen = end - pos - 4;
+                    const unsigned char *nal = srcbuf + pos + code;
+                    size_t nlen = end - pos - code;
 #ifdef COOP_PC_DECODER
                     /* #42: our IDR slice, already folded into this picture's TRAIL form. */
                     bool vt_nal_demoted = false;
