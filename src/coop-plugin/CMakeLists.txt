@@ -24,7 +24,7 @@ endif ()
 
 if (TARGET_WEBOS)
     # path_plugins(): $HOME/plugins, and $HOME is the installed package.
-    set_target_properties(eclipse-coop-plugin PROPERTIES INSTALL_RPATH "$ORIGIN/../lib/backports")
+    set_target_properties(eclipse-coop-plugin PROPERTIES INSTALL_RPATH "$ORIGIN/../lib/backports:$ORIGIN/../lib")
     install(TARGETS eclipse-coop-plugin LIBRARY DESTINATION plugins)
     install(FILES bindings/host-provider.json bindings/session-provider.json DESTINATION plugins)
     install(FILES "${ECLIPSE_STREAMING_PLUGINS}/lib/libstreaming_plugins.so" DESTINATION lib/backports)
