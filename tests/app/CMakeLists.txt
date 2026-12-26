@@ -27,4 +27,5 @@ add_subdirectory(ui)
 
 if (FEATURE_PLUGINS)
     add_subdirectory(plugins)
+    add_subdirectory(coop_plugin)
 endif ()
