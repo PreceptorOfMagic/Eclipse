@@ -3,6 +3,11 @@
 #include "app_settings.h"
 #include "app_launch.h"
 #include "session_priv.h"
+#include "stream/stream_link.h"
+#if FEATURE_PLUGINS
+#include "plugins/plugin_host.h"
+#include "session_worker_plugin.h"
+#endif
 
 #include "stream/session.h"
 
@@ -65,6 +70,14 @@ session_t *session_create(app_t *app, const CONFIGURATION *config, const SERVER_
         commons_log_error("Session", "%s", streaming_errmsg);
         return NULL;
     }
+    app_launch_set_plugin_coop(false);
+#if FEATURE_PLUGINS
+    if (app_launch_coop_requested() && coop_secondary_mode() == NULL && plugin_host_has_session_provider()) {
+        app_launch_set_coop_requested(false);
+        app_launch_set_plugin_coop(true);
+        commons_log_info("Session", "Co-op runs through the installed session plugin");
+    }
+#endif
     session_t *session = malloc(sizeof(session_t));
     SDL_memset(session, 0, sizeof(session_t));
     session_config_init(app, &session->config, server, config);
@@ -105,6 +118,11 @@ session_t *session_create(app_t *app, const CONFIGURATION *config, const SERVER_
 #if FEATURE_EMBEDDED_SHELL
     if (session_use_embedded(session)) {
         worker_fn = (SDL_ThreadFunction) session_worker_embedded;
+    }
+#endif
+#if FEATURE_PLUGINS
+    if (app_launch_plugin_coop()) {
+        worker_fn = (SDL_ThreadFunction) session_worker_plugin;
     }
 #endif
     session->thread = SDL_CreateThread(worker_fn, "session", session);
@@ -318,7 +336,7 @@ void streaming_set_hdr(session_t *session, bool hdr) {
     SS_HDR_METADATA hdr_metadata;
     if (!hdr) {
         SS4S_PlayerVideoSetHDRInfo(session->player, NULL);
-    } else if (LiGetHdrMetadata(&hdr_metadata)) {
+    } else if (stream_get_hdr_metadata(&hdr_metadata)) {
         SS4S_VideoHDRInfo info = {
                 .displayPrimariesX = {
                         hdr_metadata.displayPrimaries[0].x,

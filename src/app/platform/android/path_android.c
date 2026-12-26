@@ -65,6 +65,12 @@ char *path_assets() {
     return owned_copy(env_dir(ANDROID_ENV_ASSETS_DIR));
 }
 
+char *path_plugins(void) {
+    /* Beside the unpacked assets, which belong to one installed version; app.c adds the libraries (plugin_stage.h). */
+    const char *assets = env_dir(ANDROID_ENV_ASSETS_DIR);
+    return assets != NULL ? path_join(assets, "plugins") : NULL;
+}
+
 char *path_pref(bool *persistent) {
     const char *files = env_dir(ANDROID_ENV_FILES_DIR);
     if (files == NULL || path_dir_ensure(files) != 0) {

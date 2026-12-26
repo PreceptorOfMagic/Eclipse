@@ -1,4 +1,5 @@
 #include "../avsync_probe.h"
+#include "stream/stream_link.h"
 #include "util/diag_logs.h"
 #include "session_video.h"
 
@@ -6032,7 +6033,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
                     /* Ask our host for a keyframe so an IRAP of ours exists to pair
                      * with. Bounded: a wedged bootstrap must not spam IDR requests
                      * for the life of the session. */
-                    LiRequestIdrFrame();
+                    stream_request_idr();
                     coop_idr_requests++;
                 }
             }
@@ -6422,7 +6423,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         if (coop_dump_out_seen < coop_dump_out_start) {
             /* before the window: nothing to do */
         } else if (coop_dump_out_seen == coop_dump_out_start) {
-            LiRequestIdrFrame();
+            stream_request_idr();
         } else if (!coop_dump_out_open) {
             /* Wait for the keyframe we asked for; VCL type 16..23 is an IRAP. */
             coop_au_t da;
@@ -6555,7 +6556,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
                  * both tiles are. */
                 coop_cap_want = true;
                 coop_cap_want_polls = 0;
-                LiRequestIdrFrame();
+                stream_request_idr();
                 coop_coord_request_peer_idr();
                 if (diag_log != NULL) {
                     fprintf(diag_log, "[COOP-DUMP] ring: dump requested -- asked both hosts "
@@ -6607,7 +6608,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
                                  vdec_stream_format == VIDEO_FORMAT_H265_MAIN10;
         if (hevc_stream && idr_interval >= 2 && vdec_stream_target_fps > 0 &&
             frames_since_idr >= vdec_stream_target_fps * idr_interval) {
-            LiRequestIdrFrame();
+            stream_request_idr();
             frames_since_idr = 0;
         }
         if (vdec_stream_info.width == 0 || vdec_stream_info.height == 0) {
@@ -6852,7 +6853,7 @@ void vdec_stat_submit(const struct VIDEO_STATS *src, unsigned long now) {
             vdec_totals.worst_fps = dst->receivedFps;
         }
         uint32_t rtt = 0, rtt_var = 0;
-        LiGetEstimatedRttInfo(&rtt, &rtt_var);
+        stream_get_rtt(&rtt, &rtt_var);
         vdec_totals.rtt_last = rtt;
         vdec_totals.rtt_var_last = rtt_var;
         if (rtt > vdec_totals.rtt_max) {
@@ -6895,7 +6896,7 @@ void vdec_stat_submit(const struct VIDEO_STATS *src, unsigned long now) {
     }
     const bool show_stats = streaming_stats_shown();
     if (show_stats) {
-        LiGetEstimatedRttInfo(&dst->rtt, &dst->rttVariance);
+        stream_get_rtt(&dst->rtt, &dst->rttVariance);
     }
     if (!show_stats) {
         return;

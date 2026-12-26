@@ -12,6 +12,8 @@
 #                         as Debug (-O0). For timing and throughput on a device: a -O0 build's numbers do not
 #                         describe the release (its receive path, Reed-Solomon FEC included, is unoptimised)
 #   --selftest            a TEST APK with the emulator self-test hooks (never a release)
+#   --plugins <dir>       with the streaming SDK's plugin manager (src/app/plugins/README.md) and the plugins in
+#                         <dir>: <slot>.json bindings, and <abi>/<id>.so for every ABI built. Needs cargo
 #   --clean               start every ABI from an empty build directory
 #   --require-clean-tree  refuse a modified checkout (release builds)
 #
@@ -28,16 +30,17 @@ SYMBOLS="$ROOT/build/android-symbols"
 DL="$ROOT/build/downloads-android"
 API=28
 ABIS=()
-CLEAN=0; REQUIRE_CLEAN=0; VARIANT=release; SELFTEST=OFF; OPTIMIZED=0
+CLEAN=0; REQUIRE_CLEAN=0; VARIANT=release; SELFTEST=OFF; OPTIMIZED=0; PLUGINS=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --abi) ABIS+=("$2"); shift 2 ;;
         --debug) VARIANT=debug; shift ;;
         --optimized) OPTIMIZED=1; shift ;;
         --selftest) SELFTEST=ON; shift ;;
+        --plugins) PLUGINS="$2"; shift 2 ;;
         --clean) CLEAN=1; shift ;;
         --require-clean-tree) REQUIRE_CLEAN=1; shift ;;
-        *) echo "usage: $0 [--abi <abi>]... [--debug [--optimized]] [--selftest] [--clean] [--require-clean-tree]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--abi <abi>]... [--debug [--optimized]] [--selftest] [--plugins <dir>] [--clean] [--require-clean-tree]" >&2; exit 2 ;;
     esac
 done
 [ ${#ABIS[@]} -gt 0 ] || ABIS=(arm64-v8a armeabi-v7a x86_64)
@@ -52,6 +55,9 @@ LLVM="$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)"
 for t in cmake ninja pkg-config msgfmt curl sha256sum python3 git java; do
     command -v "$t" >/dev/null || die "'$t' is required"
 done
+if [ -n "$PLUGINS" ]; then
+    PLUGINS="$(cd "$PLUGINS" && pwd)" && ls "$PLUGINS"/*.json >/dev/null || die "--plugins has no bindings"
+fi
 needed() { "$LLVM/llvm-readelf" -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
 
 # Libraries every Android device provides to apps (the NDK's stable system libraries this program links).
@@ -83,6 +89,7 @@ step "dependencies"
 # Cheap when they are current: build_deps.sh skips every step whose stamp matches its pins.
 DEPS_ARGS=()
 for abi in "${ABIS[@]}"; do DEPS_ARGS+=(--abi "$abi"); done
+[ -z "$PLUGINS" ] || DEPS_ARGS+=(--plugins)
 "$ROOT/scripts/android/build_deps.sh" "${DEPS_ARGS[@]}"
 
 step "verified downloads"
@@ -116,6 +123,7 @@ for abi in "${ABIS[@]}"; do
         -DANDROID_PLATFORM="android-$API" -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE="$CMAKE_BUILD_TYPE" \
         -DECLIPSE_ANDROID_DEPS="$ECLIPSE_ANDROID_DEPS" -DCMAKE_INSTALL_PREFIX="$BUILD/install" \
         -DECLIPSE_ANDROID_SELFTEST="$SELFTEST" \
+        -DECLIPSE_STREAMING_PLUGINS="${PLUGINS:+$ECLIPSE_ANDROID_DEPS/$abi/plugin-manager}" \
         -DCMAKE_C_FLAGS="$PREFIX_MAPS" -DCMAKE_CXX_FLAGS="$PREFIX_MAPS" >"$BUILD.configure.log" 2>&1 ||
         { tail -40 "$BUILD.configure.log"; die "configure failed for $abi"; }
     cmake --build "$BUILD" >"$BUILD.build.log" 2>&1 || { tail -60 "$BUILD.build.log"; die "build failed for $abi"; }
@@ -133,6 +141,15 @@ for abi in "${ABIS[@]}"; do
     MODULES_DIR="$(dirname "$(built libss4s-mediacodec.so)")"
     for f in "$MODULES_DIR"/libss4s-*.so; do install -m644 "$f" "$OUT/$(basename "$f")"; done
     [ -f "$OUT/libss4s-sdl.so" ] || die "the $abi build has no SDL audio module"
+    if [ -n "$PLUGINS" ]; then
+        install -m644 "$ECLIPSE_ANDROID_DEPS/$abi/plugin-manager/lib/libstreaming_plugins.so" "$OUT/"
+        # lib<id>.so is what an APK can install; the app gives each its own name again (plugins/plugin_stage.h).
+        for binding in "$PLUGINS"/*.json; do
+            id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$binding")"
+            [ -f "$PLUGINS/$abi/$id.so" ] || die "$abi: no $id.so for $(basename "$binding")"
+            install -m644 "$PLUGINS/$abi/$id.so" "$OUT/lib$id.so"
+        done
+    fi
     # mbedTLS must take its entropy from /dev/urandom: /dev/random blocks on older kernels (build_deps.sh).
     grep -aq '/dev/urandom' "$ECLIPSE_ANDROID_DEPS/$abi/lib/libmbedcrypto.so" &&
         ! grep -aq '/dev/random' "$ECLIPSE_ANDROID_DEPS/$abi/lib/libmbedcrypto.so" ||
@@ -187,6 +204,10 @@ grep -q '^\[sdl\]' "$A/ss4s_modules.ini" || die "the SDL audio module is not in 
 install -m644 "$DB_SRC" "$A/gamecontrollerdb.txt"
 install -m644 "$ROOT/deploy/webos/assets/gamecontrollerdb_extra.txt" "$A/gamecontrollerdb_extra.txt"
 install -m644 "$CA_SRC" "$A/curl-ca-bundle.crt"
+if [ -n "$PLUGINS" ]; then
+    mkdir -p "$A/plugins"
+    install -m644 "$PLUGINS"/*.json "$A/plugins/"
+fi
 MO_COUNT=0
 for mo in "$ROOT/build/android-${ABIS[0]}"/mo/*/LC_MESSAGES/moonlight-tv.mo; do
     lang="$(basename "$(dirname "$(dirname "$mo")")")"

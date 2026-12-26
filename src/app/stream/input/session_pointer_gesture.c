@@ -1,4 +1,5 @@
 #include "session_pointer_gesture.h"
+#include "stream/stream_link.h"
 
 #include "app.h"
 #include "stream/input/coop_pointer.h"
@@ -31,7 +32,7 @@ static bool pointer_gesture_available(const stream_input_t *input) {
 static bool pointer_gesture_eligible(const stream_input_t *input, int which) {
     (void) input;
     if (which == SDL_TOUCH_MOUSEID) {
-        return (LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) == 0;
+        return (stream_feature_flags() & LI_FF_PEN_TOUCH_EVENTS) == 0;
     }
 #if defined(TARGET_WEBOS)
     /* The magic remote is an ABSOLUTE pointer; relative mode means a captured mouse instead. */
@@ -159,7 +160,7 @@ bool pointer_gesture_handle_mmotion(stream_input_t *input, const SDL_MouseMotion
     }
 
     if (app_get_mouse_relative() && event->which != SDL_TOUCH_MOUSEID) {
-        LiSendMouseMoveEvent((short) event->xrel, (short) event->yrel);
+        stream_send_mouse_move((short) event->xrel, (short) event->yrel);
     } else {
         pointer_gesture_send_position(input, event->x, event->y);
     }

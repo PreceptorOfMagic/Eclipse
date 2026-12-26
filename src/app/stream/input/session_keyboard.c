@@ -1,6 +1,7 @@
 #include "app.h"
 #include "logging.h"
 #include "stream/input/coop_input.h"
+#include "stream/stream_link.h"
 #include "stream/input/coop_pointer.h"
 #include "platform/local_input.h"
 #include "stream/input/session_input.h"
@@ -83,7 +84,7 @@ static void send_key(short key_code, char action, char modifiers, bool to_peer) 
     if (to_peer) {
         coop_input_send_keyboard(key_code, action, modifiers);
     } else {
-        LiSendKeyboardEvent(key_code, action, modifiers);
+        stream_send_keyboard(key_code, action, modifiers);
     }
 }
 
@@ -261,7 +262,7 @@ static void paste_clipboard(stream_input_t *input) {
             send_key(0x8000 | vk, KEY_ACTION_UP, 0, false);
             typed++;
         } else if (c >= 0x20) {
-            LiSendUtf8TextEvent(&text[i], (unsigned int) n);
+            stream_send_text(&text[i], (unsigned int) n);
             typed++;
         }
         i += n;
@@ -737,7 +738,7 @@ void stream_input_handle_text(stream_input_t *input, const SDL_TextInputEvent *e
     if (!len) {
         return;
     }
-    LiSendUtf8TextEvent(event->text, len);
+    stream_send_text(event->text, len);
 }
 
 void stream_input_send_key_event(stream_input_t *input, short keyCode, bool keyDown, char modifiers) {

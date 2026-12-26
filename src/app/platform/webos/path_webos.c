@@ -116,6 +116,11 @@ char *path_assets() {
     return path_join(basedir, "assets");
 }
 
+char *path_plugins(void) {
+    /* In the installed package, which only the package manager can write to. */
+    return path_join(SDL_getenv("HOME"), "plugins");
+}
+
 /* The SDK predates renameat2. Linux v6.12 arch/arm/tools/syscall.tbl names
  * ARM syscall 382; include/uapi/linux/fs.h defines NOREPLACE as bit zero.
  * Keep an unsupported kernel as a safe migration failure, never use rename(). */

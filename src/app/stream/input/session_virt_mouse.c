@@ -1,4 +1,5 @@
 #include "session_virt_mouse.h"
+#include "stream/stream_link.h"
 #include "session_input.h"
 
 #include <SDL_stdinc.h>
@@ -70,10 +71,10 @@ static void vmouse_coop_flush(session_input_vmouse_t *vmouse) {
         /* No split, or no second PC yet: the deltas go to the first PC as they always did. */
         vmouse->placed = false;
         if (dx != 0 || dy != 0) {
-            LiSendMouseMoveEvent((short) dx, (short) dy);
+            stream_send_mouse_move((short) dx, (short) dy);
         }
         if (scroll != 0) {
-            LiSendHighResScrollEvent((short) scroll);
+            stream_send_high_res_scroll((short) scroll);
         }
         return;
     }
@@ -150,7 +151,7 @@ void vmouse_set_vector(session_input_vmouse_t *vmouse, short x, short y) {
 static void vmouse_send_button(bool down, int button) {
     const int action = down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE;
     if (coop_pointer_has_local_pane()) {
-        LiSendMouseButtonEvent((char) action, button);
+        stream_send_mouse_button((char) action, button);
     } else {
         coop_pointer_button(action, button);
     }
@@ -194,12 +195,12 @@ static Uint32 vmouse_timer_callback(Uint32 interval, void *param) {
         abs_y /= 20.0;
         const short amount = (short) (abs_y > 1 ? -y : -y / abs_y);
         if (!vmouse_coop_queue(vmouse, 0, 0, amount)) {
-            LiSendHighResScrollEvent(amount);
+            stream_send_high_res_scroll(amount);
         }
     } else {
         const short dx = (short) (abs_x > 1 ? x : x / abs_x), dy = (short) (abs_y > 1 ? y : y / abs_y);
         if (!vmouse_coop_queue(vmouse, dx, dy, 0)) {
-            LiSendMouseMoveEvent(dx, dy);
+            stream_send_mouse_move(dx, dy);
         }
     }
     return SDL_max(5, SDL_min(5 / SDL_max(abs_x, abs_y), 20));

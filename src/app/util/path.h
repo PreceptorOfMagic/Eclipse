@@ -18,6 +18,10 @@ char *path_assets();
 
 char *path_pref(bool *persistent);
 
+/** Where the plugins that come with the app are, ready for the plugin manager (src/app/plugins/README.md), or NULL.
+ *  The directory need not exist. The caller owns the result. */
+char *path_plugins(void);
+
 char *path_cache();
 
 /** Cache for release runtime state; refuses the platform's shared temporary fallback. */

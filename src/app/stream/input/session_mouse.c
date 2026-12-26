@@ -1,4 +1,5 @@
 #include "stream/input/session_input.h"
+#include "stream/stream_link.h"
 
 #include "app.h"
 
@@ -59,7 +60,7 @@ void stream_input_handle_mbutton(stream_input_t *input, const SDL_MouseButtonEve
             return;
     }
     if (event->which == SDL_TOUCH_MOUSEID) {
-        if (LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) {
+        if (stream_feature_flags() & LI_FF_PEN_TOUCH_EVENTS) {
             // Don't send mouse events from touch devices if the host supports pen/touch events
             return;
         }
@@ -78,7 +79,7 @@ void stream_input_handle_mwheel(stream_input_t *input, const SDL_MouseWheelEvent
 #else
     (void) input;
 #endif
-    if (event->which == SDL_TOUCH_MOUSEID && LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) {
+    if (event->which == SDL_TOUCH_MOUSEID && stream_feature_flags() & LI_FF_PEN_TOUCH_EVENTS) {
         // Don't send mouse events from touch devices if the host supports pen/touch events
         return;
     }
@@ -94,7 +95,7 @@ void stream_input_handle_mmotion(stream_input_t *input, const SDL_MouseMotionEve
         return;
     }
 #endif
-    if (event->which == SDL_TOUCH_MOUSEID && LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) {
+    if (event->which == SDL_TOUCH_MOUSEID && stream_feature_flags() & LI_FF_PEN_TOUCH_EVENTS) {
         // Don't send mouse events from touch devices if the host supports pen/touch events
         return;
     }
@@ -105,9 +106,9 @@ void stream_input_handle_mmotion(stream_input_t *input, const SDL_MouseMotionEve
         if (!hw_mouse) {
             return;
         }
-        LiSendMouseMoveEvent((short) event->xrel, (short) event->yrel);
+        stream_send_mouse_move((short) event->xrel, (short) event->yrel);
     } else if (app_get_mouse_relative() && event->which != SDL_TOUCH_MOUSEID) {
-        LiSendMouseMoveEvent((short) event->xrel, (short) event->yrel);
+        stream_send_mouse_move((short) event->xrel, (short) event->yrel);
     } else {
         /* THE MAGIC REMOTE LANDS HERE: an absolute position, which is the only kind of
          * event that can say which PC on the split screen it is aiming at. */

@@ -152,7 +152,8 @@ endfunction()
 eclipse_android_config(${CMAKE_CURRENT_BINARY_DIR}/android-config)
 
 # The Android TV remote during a stream (session_keyboard.c and keyboard_android.c, compiled for Android).
-add_executable(test_android_remote_keys test_remote_keys.c)
+add_executable(test_android_remote_keys test_remote_keys.c
+        ${CMAKE_SOURCE_DIR}/src/app/stream/stream_link.c)
 target_compile_definitions(test_android_remote_keys PRIVATE TARGET_ANDROID=1 _GNU_SOURCE
         KEYBOARD_SOURCE="${CMAKE_SOURCE_DIR}/src/app/platform/android/keyboard_android.c"
         SESSION_KEYBOARD_SOURCE="${CMAKE_SOURCE_DIR}/src/app/stream/input/session_keyboard.c")
@@ -169,7 +170,8 @@ target_link_libraries(test_android_remote_keys PRIVATE lvgl commons-logging comm
 add_test(NAME test_android_remote_keys COMMAND test_android_remote_keys)
 
 # View + Start shows the home screen (session_gamepad.c, compiled for Android): the SHIELD TV's Guide button.
-add_executable(test_android_gamepad_home test_gamepad_home.c ${CMAKE_SOURCE_DIR}/src/app/stream/input/start_wheel.c)
+add_executable(test_android_gamepad_home test_gamepad_home.c ${CMAKE_SOURCE_DIR}/src/app/stream/input/start_wheel.c
+        ${CMAKE_SOURCE_DIR}/src/app/stream/stream_link.c)
 target_compile_definitions(test_android_gamepad_home PRIVATE TARGET_ANDROID=1 _GNU_SOURCE
         SESSION_GAMEPAD_SOURCE="${CMAKE_SOURCE_DIR}/src/app/stream/input/session_gamepad.c")
 target_include_directories(test_android_gamepad_home BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/android-config)
@@ -192,7 +194,8 @@ add_test(NAME test_android_coop_idr_sps COMMAND test_android_coop_idr_sps)
 
 # The virtual mouse in co-op points like the magic remote (session_virt_mouse.c compiled for Android, with the real
 # coop_pointer.c): it crosses the divider and clicks on the PC it is over.
-add_executable(test_android_vmouse_coop test_vmouse_coop.c ${CMAKE_SOURCE_DIR}/src/app/stream/input/coop_pointer.c)
+add_executable(test_android_vmouse_coop test_vmouse_coop.c ${CMAKE_SOURCE_DIR}/src/app/stream/input/coop_pointer.c
+        ${CMAKE_SOURCE_DIR}/src/app/stream/stream_link.c)
 target_compile_definitions(test_android_vmouse_coop PRIVATE TARGET_ANDROID=1 _GNU_SOURCE
         SESSION_VIRT_MOUSE_SOURCE="${CMAKE_SOURCE_DIR}/src/app/stream/input/session_virt_mouse.c"
         COOP_PTR_VMIRROR_SENTINEL="${CMAKE_CURRENT_BINARY_DIR}/test-vmouse-coop-vmirror"

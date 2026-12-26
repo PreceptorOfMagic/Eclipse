@@ -798,7 +798,8 @@ bool apps_controller_reconnect_running_app(app_t *global) {
     /* Remember what to relaunch; the recreated apps view picks this up in
      * appload_loaded once the stream has torn down. */
     g_pending_hdr_relaunch_app = app_id;
-    g_pending_hdr_relaunch_coop = app_launch_coop_requested() || app_launch_local_pane();
+    g_pending_hdr_relaunch_coop = app_launch_coop_requested() || app_launch_local_pane() ||
+                                  app_launch_plugin_coop();
     g_hdr_relaunch_attempts = 0;
     commons_log_info("PIN", "HDR reconnect: quitting to relaunch app %d fresh (coop=%d)", app_id,
                      g_pending_hdr_relaunch_coop ? 1 : 0);

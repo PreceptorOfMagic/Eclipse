@@ -40,6 +40,15 @@
 #include "ss4s_modules.h"
 #include "ss4s.h"
 #include "stream/session_events.h"
+#include "config.h"
+#if FEATURE_PLUGINS
+#include "plugins/plugin_host.h"
+#if TARGET_ANDROID
+#include <unistd.h>
+#include "platform/android/android_platform.h"
+#include "plugins/plugin_stage.h"
+#endif
+#endif
 #include "ui/fatal_error.h"
 #include "app_error.h"
 #include "app_session.h"
@@ -70,6 +79,12 @@ void app_launch_set_local_pane(bool active, bool vertical, bool local_first) {
     local_pane_is_vertical = active && vertical;
     local_pane_is_first = active && local_first;
 }
+
+static bool plugin_coop_at_launch = false;
+
+bool app_launch_plugin_coop(void) { return plugin_coop_at_launch; }
+
+void app_launch_set_plugin_coop(bool active) { plugin_coop_at_launch = active; }
 
 #define HOST_MONITOR_OFF_ENV "ECLIPSE_HOST_MONITOR_OFF"
 
@@ -226,6 +241,21 @@ int app_init(app_t *app, app_settings_loader *settings_loader, int argc, char *a
 #endif
     }
     libs_init(app, argc, argv);
+#if FEATURE_PLUGINS
+    if (!headless_secondary) {
+        char *plugins = path_plugins(), *plugin_data = path_join(app->settings.conf_dir, "plugins");
+#if TARGET_ANDROID
+        const char *libraries = getenv(ANDROID_ENV_NATIVE_DIR);
+        if (plugins != NULL && access(plugins, F_OK) == 0 && (libraries == NULL || !plugin_stage(plugins, libraries))) {
+            free(plugins);
+            plugins = NULL;
+        }
+#endif
+        plugin_host_init(plugin_data, plugins);
+        free(plugins);
+        free(plugin_data);
+    }
+#endif
 
     app_init_locale();
     backend_init(&app->backend, app);
@@ -372,6 +402,9 @@ void app_deinit(app_t *app) {
     }
 
     backend_destroy(&app->backend);
+#if FEATURE_PLUGINS
+    plugin_host_deinit();
+#endif
 
     /* The helper loads the same moonlight.ini as the primary but owns none of
      * its settings. Writing its startup snapshot here can overwrite a setting
