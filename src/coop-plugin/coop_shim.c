@@ -22,8 +22,9 @@
 #include "util/diag_report.h"
 
 /* Pictures the session thread has not collected yet. It collects them within a few milliseconds, so this only fills
- * when the viewer is stuck, and then the prediction chain is given up rather than latency built. */
-#define PICTURES 12
+ * when the viewer is stuck, and then the prediction chain is given up rather than latency built. The exact join sends three for each shown one, and at its start the few pictures the second PC sent
+ * while the first PC's keyframe was on its way, all at once: 12 overflowed there and the start repeated for ever. */
+#define PICTURES 48
 /* PCM blocks, normally 5 ms each. */
 #define BLOCKS 64
 #define REPORTS 64
