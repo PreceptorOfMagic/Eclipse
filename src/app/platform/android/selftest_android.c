@@ -29,18 +29,29 @@
  *                             chosen output gets; "AAudio": what a chosen output gets) playing, then closed once the
  *                             app is in the background -- what a stream does when the app is switched away; the
  *                             close must not wait for the app to come back (device_smoke.sh sends it Home)
+ *   --selftest-coop <uuid>,<app id>,<uuid>,<app id>,<h|v>,<seconds>,<app name>
+ *                             a whole co-op stream from two paired PCs of the host list, player 1's first, stacked
+ *                             (h) or side by side (v), through the co-op plugin when the package has one. Not part
+ *                             of device_smoke.sh, which has no hosts
  *
  * Results are "SELFTEST ..." lines in the log (logcat), then the app quits.
  */
 #include "android_platform.h"
 
 #include "app.h"
+#include "app_launch.h"
+#include "backend/pcmanager.h"
 #include "logging.h"
 #include "util/bus.h"
 #include "util/path.h"
 
+#include "errors.h"
 #include "ss4s.h"
+#include "stream/session.h"
 #include "stream/video/coop_coord.h"
+#include "stream/video/coop_session.h"
+#include "stream/video/session_video.h"
+#include "ui/streaming/streaming.controller.h"
 
 #include <SDL.h>
 #include <errno.h>
@@ -55,6 +66,7 @@
 static struct {
     char video[PATH_MAX];
     char audio_background_driver[32];   /* "" = SDL's own choice */
+    char coop[160];
     SS4S_VideoCodec codec;
     int width, height;
     bool peer, audio, display, keys, audio_background;
@@ -72,6 +84,9 @@ void android_selftest_parse(int argc, char *argv[]) {
             ++i;
         } else if (strcmp(argv[i], "--selftest-size") == 0 && value != NULL) {
             sscanf(value, "%dx%d", &selftest.width, &selftest.height);
+            ++i;
+        } else if (strcmp(argv[i], "--selftest-coop") == 0 && value != NULL) {
+            snprintf(selftest.coop, sizeof(selftest.coop), "%s", value);
             ++i;
         } else if (strcmp(argv[i], "--selftest-peer") == 0) {
             selftest.peer = true;
@@ -494,6 +509,55 @@ static void selftest_video(void) {
                      opened == SS4S_VIDEO_OPEN_OK && aus > 0 && ok >= aus * 9 / 10 ? "PASS" : "FAIL");
 }
 
+/* What the launcher does when both PCs are chosen. UI thread only. */
+static void selftest_coop_open(void *data) {
+    const coop_session_t *coop = data;
+    coop_session_set(coop);
+    app_launch_set_coop_requested(true);
+    streaming_scene_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.global = global;
+    uuidstr_fromstr(&arg.uuid, coop->primary_uuid);
+    arg.app.name = (char *) coop->secondary_app;
+    arg.app.id = coop->primary_app_id;
+    lv_fragment_manager_t *manager = global->ui.fm;
+    lv_obj_t *const *container = lv_fragment_get_container(lv_fragment_manager_get_top(manager));
+    lv_fragment_manager_push(manager, lv_fragment_create(&streaming_controller_class, &arg), container);
+}
+
+static void selftest_coop_quit(void *data) {
+    (void) data;
+    if (global->session != NULL) {
+        session_interrupt(global->session, true, STREAMING_INTERRUPT_USER);
+    }
+}
+
+static void selftest_coop(void) {
+    static coop_session_t coop;
+    char orientation = 'h';
+    int seconds = 0;
+    memset(&coop, 0, sizeof(coop));
+    if (sscanf(selftest.coop, "%36[^,],%d,%36[^,],%d,%c,%d,%31[^\n]", coop.primary_uuid, &coop.primary_app_id,
+               coop.secondary_uuid, &coop.secondary_app_id, &orientation, &seconds, coop.secondary_app) != 7) {
+        commons_log_error("SELFTEST", "SELFTEST coop result=FAIL: unreadable argument");
+        return;
+    }
+    coop.valid = true;
+    coop.orientation = orientation == 'v' ? COOP_ORIENTATION_VERTICAL : COOP_ORIENTATION_HORIZONTAL;
+    coop.hdr_allowed = 1;
+    app_bus_post_sync(global, selftest_coop_open, &coop);
+    SDL_Delay((Uint32) seconds * 1000u);
+    const bool plugin = app_launch_plugin_coop(), running = global->session != NULL && streaming_errno == GS_OK;
+    const float fps = vdec_summary_stats.decodedFps;
+    app_bus_post_sync(global, selftest_coop_quit, NULL);
+    for (int i = 0; i < 300 && global->session != NULL; ++i) {
+        SDL_Delay(100);
+    }
+    const bool ended = global->session == NULL;
+    commons_log_info("SELFTEST", "SELFTEST coop plugin=%d running=%d fps=%.1f ended=%d error=\"%s\" result=%s", plugin,
+                     running, (double) fps, ended, streaming_errmsg, running && fps > 0 && ended ? "PASS" : "FAIL");
+}
+
 static int selftest_thread(void *arg) {
     (void) arg;
     SDL_Delay(3000);   /* the UI and the video surface are up */
@@ -510,6 +574,9 @@ static int selftest_thread(void *arg) {
     if (selftest.display) {
         selftest_display();
     }
+    if (selftest.coop[0] != '\0') {
+        selftest_coop();
+    }
     if (selftest.audio) {
         selftest_audio();
     }
@@ -524,7 +591,7 @@ static int selftest_thread(void *arg) {
 
 void android_selftest_start(void) {
     if (!selftest.peer && !selftest.audio && !selftest.display && !selftest.keys && !selftest.audio_background &&
-        selftest.video[0] == '\0') {
+        selftest.video[0] == '\0' && selftest.coop[0] == '\0') {
         return;
     }
     SDL_Thread *thread = SDL_CreateThread(selftest_thread, "selftest", NULL);

@@ -98,7 +98,7 @@ public class EclipseActivity extends SDLActivity {
                 args.add("--coop");
             }
             /* Self-test builds only act on these (src/app/platform/android/selftest_android.c). */
-            for (String key : new String[]{"selftest_video", "selftest_codec", "selftest_size"}) {
+            for (String key : new String[]{"selftest_video", "selftest_codec", "selftest_size", "selftest_coop"}) {
                 String value = intent.getStringExtra(key);
                 if (value != null) {
                     args.add("--" + key.replace('_', '-'));

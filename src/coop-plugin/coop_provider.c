@@ -100,6 +100,17 @@ static int32_t fail(const char *why) {
     return -1;
 }
 
+/** negotiate has no stream to report to yet: its reply is the error message (src/app/plugins/README.md). */
+static int32_t refuse(M7WriteV1 write, void *destination, const char *why) {
+    commons_log_error("CoopPlugin", "%s", why);
+    char quoted[384], reply[448];
+    if (coop_json_quote(why, quoted, sizeof(quoted))) {
+        const int n = snprintf(reply, sizeof(reply), "{\"kind\":\"error\",\"text\":%s}", quoted);
+        write(destination, (const uint8_t *) reply, (size_t) n);
+    }
+    return -1;
+}
+
 /* ------------------------------------------------------------------------------------------ the pair ---- */
 
 static bool uuid_valid(const char *text) {
@@ -399,16 +410,16 @@ static int32_t session_negotiate(void *context, const uint8_t *request, size_t r
     coop_t *coop = context;
     /* The host provider's handoff is the request it checked; anything else did not come from it. */
     if (handoff_bytes != request_bytes || memcmp(request, handoff, request_bytes) != 0) {
-        return fail("The co-op request was not authorized");
+        return refuse(write, destination, "The co-op request was not authorized");
     }
     const coop_json_t root = coop_json_parse(request, request_bytes);
     const char *why = read_request(coop, root);
     if (why != NULL) {
-        return fail(why);
+        return refuse(write, destination, why);
     }
     app_t *app = &coop->app;
     if (!load_settings(coop, coop_json_get(root, "invocation"))) {
-        return fail("The settings folder could not be opened");
+        return refuse(write, destination, "The settings folder could not be opened");
     }
     app_configuration = &app->settings;
     global = app;
@@ -416,7 +427,7 @@ static int32_t session_negotiate(void *context, const uint8_t *request, size_t r
     app->main_thread_id = SDL_ThreadID();
     apply_request(coop, root);
     if ((app->settings.stream.width <= 0) || (app->settings.stream.height <= 0)) {
-        return fail("The stream size is not known");
+        return refuse(write, destination, "The stream size is not known");
     }
     app->ui.width = app->settings.stream.width;
     app->ui.height = app->settings.stream.height;
@@ -435,7 +446,7 @@ static int32_t session_negotiate(void *context, const uint8_t *request, size_t r
     pcmanager->known_hosts_save_allowed = false;
     for (int i = 0; i < 2; ++i) {
         if ((why = query_pane(coop, &coop->pane[i])) != NULL) {
-            return fail(why);
+            return refuse(write, destination, why);
         }
     }
     publish_session(coop);

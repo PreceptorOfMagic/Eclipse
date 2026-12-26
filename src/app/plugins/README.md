@@ -71,6 +71,9 @@ controllers that play there; one may be on both) and, when the user set one, `vo
 `"audio":{"rate":48000,"channels":2}` lets the app open its sound output before the stream starts. Without it the
 output opens at the first block.
 
+A `negotiate` that fails may write the `error` message below instead of a reply, and the user is shown its text. The
+SDK has no way to say why.
+
 ### Reports to the provider
 
 | Report | Addition |

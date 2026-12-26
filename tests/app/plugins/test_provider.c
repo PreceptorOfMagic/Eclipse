@@ -69,6 +69,11 @@ static int32_t negotiate(void *context, const uint8_t *request, size_t request_b
     if (request_bytes == 0 || handoff_bytes != 9 || memcmp(handoff, "pass\0word", 9) != 0) {
         return -1;
     }
+    if (getenv("ECLIPSE_TEST_DISAGREE") != NULL) {
+        static const char why[] = "{\"kind\":\"error\",\"text\":\"PC-B is asleep.\"}";
+        write(destination, (const uint8_t *) why, sizeof(why) - 1);
+        return -1;
+    }
     const char *reply = getenv("ECLIPSE_TEST_REPLY");
     FILE *file = fopen(getenv("ECLIPSE_TEST_STREAM"), "rb");
     if (reply == NULL || file == NULL) {

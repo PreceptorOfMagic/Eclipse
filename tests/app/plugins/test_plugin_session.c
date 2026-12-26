@@ -218,6 +218,10 @@ static void test_other_ends(void) {
 
     setenv("ECLIPSE_TEST_REPLY", "{\"video\":{\"width\":640,\"height\":368,\"fps\":60,\"profile\":\"vp9\"}}", 1);
     TEST_ASSERT_EQUAL_INT(PLUGIN_UNSUPPORTED, run());
+    setenv("ECLIPSE_TEST_DISAGREE", "1", 1);
+    TEST_ASSERT_EQUAL_INT(PLUGIN_REFUSED, run());
+    TEST_ASSERT_EQUAL_STRING("PC-B is asleep.", seen.last);
+    unsetenv("ECLIPSE_TEST_DISAGREE");
     setenv("ECLIPSE_TEST_REFUSE", "1", 1);
     TEST_ASSERT_EQUAL_INT(PLUGIN_REFUSED, run());
 }
