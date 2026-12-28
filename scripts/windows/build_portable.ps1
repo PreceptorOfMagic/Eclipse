@@ -808,7 +808,7 @@ $BuildInfoContractLines = @(
     'Code signing: NONE (unsigned community build)'
     'Hardware video decode: physical-GPU D3D11VA REQUIRED for Windows functional tests'
     'Software decoder override: ECLIPSE_DIAGNOSTIC_VIDEO_DECODER=software is diagnostics only; not a valid functional test'
-    'Presentation path: D3D11VA decode with GPU-to-CPU readback and I420 conversion (not zero-copy)'
+    'Presentation path: D3D11VA decode, pictures stay on the GPU; copied through main memory (I420) where shared fences are missing'
     'Codec/adapter preflight: H.264/HEVC D3D11 decoder profile and required NV12 output format'
     'Trial decode: no embedded trial bitstream; first live hardware frame remains fail-closed validation'
 )

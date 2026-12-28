@@ -3972,3 +3972,16 @@ signed-in desktop.
 | `stream_volume` (hosts.ini, per PC) | absent = leave it | SRC | Percent, sent as `umbraVolume` |
 | `app_volume` (hosts.ini, per PC, repeated) | absent | SRC | `30 discord.exe`: percent, then the executable. At most 16 per PC (`STREAM_VOLUME_PROGRAMS_MAX`) |
 | `stream_volume_state.txt` (Umbra's data folder) | absent | SRC | The levels to go back to, written before each change and removed once restored; read at Umbra's start after a crash |
+
+## 119. Windows client: pictures on the GPU, controllers SDL leaves out (2026-12-29)
+
+`patches/client-deps/ss4s.patch` (`modules/ffmpeg/ffmpegvid.c`), `src/app/platform/windows/pad_rescue_win.c`,
+`src/app/platform/windows/pad_ownership_win.c`, `src/app/input/app_input.c`.
+
+| Name | Default | Evidence | Meaning and how to see it took effect |
+|---|---|---|---|
+| `ECLIPSE_VIDEO_COPY` (environment, Windows) | absent | MEASURED 2026-12-28 | `1` = the old path: every picture copied to main memory and drawn from there. The stream log then says `present=copy` and `readbacks` climbs; without it `present=gpu`, `on_gpu` climbs. HD 4600, 4K: 25-29 fps with it, 60 without |
+| `present` / `on_gpu` (`[SS4S.FFmpeg]` log) | - | SRC | Which path draws the stream, and how many pictures were drawn without leaving the GPU |
+| `ECLIPSE_PAD_RESCUE` (environment, Windows) | absent | SRC | Test aid. Set = look for controllers through Windows.Gaming.Input even when `SDL_GAMECONTROLLER_IGNORE_DEVICES` is set (Steam sets that, and the search is then off). Off is logged by `[PadRescue]`: "Windows.Gaming.Input is not used" |
+| `SDL_HINT_JOYSTICK_RAWINPUT` (SDL 2.32) | `0`, set in app_input.c | MEASURED 2026-12-28 | `0` = Xbox controllers come through XInput: their SDL path is `XInput#<slot>`. Raw input dropped one it could not open and kept XInput from adding it. Four controllers at most, no trigger rumble |
+| `IOCTL_XUSB_GET_LED_STATE` (`0x8000E008`, Microsoft's Xbox driver) | - | MEASURED 2026-12-29, two virtual 360 pads | In: version 0x0101 and controller index 0. Out byte 3: 2-5 flashing then on, 6-9 on, for player 1-4, which is XInput slot 0-3. Undocumented; where it fails the match is by list order and the log says `by order` |

@@ -27,9 +27,9 @@ does not depend on MSYS2, a compiler, Git, or the directory in which it was buil
 The diagnostic log is `%APPDATA%\com.limelight\moonlight-tv\aurora-diag.log`; the legacy
 `aurora` name is retained in this compatibility path so existing users keep their data.
 
-The current renderer decodes through D3D11VA on the GPU, then performs a GPU-to-CPU frame
-readback and converts the result to I420 for SDL presentation. It is hardware decoding, but it is
-not yet a zero-copy D3D11 presentation path. Before exposing a codec, Eclipse checks the selected
+The renderer decodes through D3D11VA on the GPU and draws the picture from there. Where Windows has no
+shared fences (before Windows 10 version 1703), it copies each picture to main memory, converts it to
+I420 and draws that, which is slower. Before exposing a codec, Eclipse checks the selected
 physical adapter for the H.264 or HEVC D3D11 decoder profile and required NV12 output format. A
 Moonlight-style embedded trial-bitstream decode has not landed yet. The first live decoded frame
 must still carry the required D3D11 hardware format and hardware-frames context; otherwise the
