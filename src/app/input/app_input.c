@@ -20,6 +20,15 @@ void app_input_init(app_input_t *input, app_t *app) {
      * override): nintendo_layout decides from there whether that pad is swapped (input_gamepad.c). */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "1");
 #endif
+#if defined(_WIN32)
+    /* Xbox controllers through XInput, not raw input. With raw input on (SDL 2.32's default) SDL adds them ONLY from
+     * there, and one that raw input cannot open is dropped without a word although XInput still has it: a user's log
+     * listed their DualSense and not the Xbox pad beside it, which Steam Link did see (2026-12-24). Same picture made on
+     * purpose, and gone with this hint, 2026-12-28. SDL turned raw input off by default for its own reason too: Windows
+     * can stop reporting controllers there until a reboot (libsdl-org/SDL aa870d51). The price: four Xbox controllers at
+     * most and no trigger rumble. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
+#endif
     SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER);
 #if TARGET_ANDROID
     /* The database is kept to choose from as each controller connects (input_gamepad_mapping.c). */

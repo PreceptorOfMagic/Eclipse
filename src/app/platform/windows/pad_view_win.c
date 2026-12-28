@@ -1,10 +1,9 @@
 /*
  * The game controllers WINDOWS has, for the diagnostic report -- beside the ones SDL lists there.
  *
- * SDL finds Xbox controllers through raw input and, while that is on, never through XInput; a controller it cannot
- * open is dropped without a word (SDL 2.32.10, SDL_rawinputjoystick.c RAWINPUT_AddDevice). So a user's log that lists
- * only the other controller (2026-12-24) could not say whether Windows had the Xbox one at all. This can: the driver's
- * own state, the XInput slots, and whether each controller opens. Read only; it runs no driver and sends no input.
+ * SDL says nothing about a controller it leaves out, so a user's log that listed only one of two (2026-12-24) could not
+ * say whether Windows had the other one at all. This can: the driver's own state, the XInput slots, and whether each
+ * controller opens. Read only; it runs no driver and sends no input.
  */
 #include "pad_view_win.h"
 

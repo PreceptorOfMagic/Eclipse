@@ -358,6 +358,56 @@ static bool interface_path_to_instance(const char *path, char *out, size_t len) 
     return CM_Locate_DevNodeA(&dev, out, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
 }
 
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+/*
+ * The device id of an Xbox controller SDL reads through XInput ("XInput#<slot>"), which says nothing about the device.
+ * Raw input lists the XInput-type devices (IG_ in their path) with the same vendor and product, so one controller of a
+ * model is matched exactly. Of several alike each gets a device of its own, in slot order: Windows does not say which is
+ * which, so hiding all of them is right, and hiding one of them may hide its twin instead.
+ */
+static bool xinput_path_to_instance(const char *jpath, SDL_Joystick *joy, char *out, size_t len) {
+    unsigned slot = 0;
+    if (sscanf(jpath, "XInput#%u", &slot) != 1) {
+        return false;
+    }
+    const Uint16 vendor = SDL_JoystickGetVendor(joy), product = SDL_JoystickGetProduct(joy);
+    int before = 0;
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        unsigned other = 0;
+        const char *p = SDL_JoystickPathForIndex(i);
+        if (p != NULL && sscanf(p, "XInput#%u", &other) == 1 && other < slot &&
+            SDL_JoystickGetDeviceVendor(i) == vendor && SDL_JoystickGetDeviceProduct(i) == product) {
+            before++;
+        }
+    }
+    RAWINPUTDEVICELIST list[128];
+    UINT count = sizeof(list) / sizeof(list[0]);
+    const UINT got = GetRawInputDeviceList(list, &count, sizeof(list[0]));
+    int alike = 0;
+    bool found = false;
+    for (UINT i = 0; got != (UINT) -1 && i < got; i++) {
+        RID_DEVICE_INFO info = {.cbSize = sizeof(info)};
+        UINT size = sizeof(info);
+        char path[512] = "";
+        UINT path_len = sizeof(path) - 1;
+        if (list[i].dwType != RIM_TYPEHID ||
+            GetRawInputDeviceInfoA(list[i].hDevice, RIDI_DEVICEINFO, &info, &size) == (UINT) -1 ||
+            info.hid.dwVendorId != vendor || info.hid.dwProductId != product ||
+            GetRawInputDeviceInfoA(list[i].hDevice, RIDI_DEVICENAME, path, &path_len) == (UINT) -1 ||
+            strstr(path, "IG_") == NULL) {
+            continue;
+        }
+        if (alike++ == before) {
+            found = interface_path_to_instance(path, out, len);
+        }
+    }
+    if (alike > 1) {
+        plog("%d Xbox controllers %04x:%04x: matched to their devices by order", alike, vendor, product);
+    }
+    return found;
+}
+#endif
+
 bool pad_own_resolve(SDL_JoystickID id, const char *name, pad_own_pad_t *out) {
     SDL_zerop(out);
     SDL_strlcpy(out->name, name != NULL ? name : "Controller", sizeof(out->name));
@@ -371,6 +421,10 @@ bool pad_own_resolve(SDL_JoystickID id, const char *name, pad_own_pad_t *out) {
     const char *jpath = joy != NULL ? SDL_JoystickPath(joy) : NULL;
     if (jpath != NULL && interface_path_to_instance(jpath, out->instance, sizeof(out->instance))) {
         out->kind = strstr(out->instance, "&IG_") != NULL ? PAD_OWN_KIND_XBOX : PAD_OWN_KIND_HID;
+        return true;
+    }
+    if (jpath != NULL && xinput_path_to_instance(jpath, joy, out->instance, sizeof(out->instance))) {
+        out->kind = PAD_OWN_KIND_XBOX;
         return true;
     }
     plog("cannot identify '%s' (SDL path '%s'): it cannot be hidden", out->name, jpath != NULL ? jpath : "none");
