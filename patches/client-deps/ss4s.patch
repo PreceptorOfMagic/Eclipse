@@ -1227,7 +1227,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df59719f89e80
 --- /dev/null
 +++ b/modules/ffmpeg/ffmpegvid.c
-@@ -0,0 +1,2343 @@
+@@ -0,0 +1,2389 @@
 +/*
 + * SS4S video module: FFmpeg decode + SDL presentation, for desktop platforms.
 + *
@@ -1282,7 +1282,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +#include <libswscale/swscale.h>
 +
 +#include <initguid.h>
-+#include <d3d11.h>
++#include <d3d11_4.h>
 +#include <dxgi1_2.h>
 +
 +#define DIAGNOSTIC_DECODER_ENV "ECLIPSE_DIAGNOSTIC_VIDEO_DECODER"
@@ -1359,8 +1359,8 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +/* One texture the decoder's device writes and the renderer's device reads. */
 +typedef struct GpuSlot {
 +    ID3D11Texture2D *texture;
-+    IDXGIKeyedMutex *mutex;
 +    ID3D11VideoProcessorOutputView *view;
++    UINT64 done, taken;     /* fence values: converted; copied by the renderer (0 = never) */
 +    HANDLE handle;
 +    int w, h;
 +    unsigned long serial;   /* changes with the texture; 0 = none */
@@ -1416,6 +1416,11 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    ID3D11Texture2D *gpu_input_texture;   /* compared, not owned */
 +    ID3D11VideoProcessorInputView *gpu_inputs[GPU_INPUTS];
 +    int gpu_in_w, gpu_in_h, gpu_out_w, gpu_out_h;
++    ID3D11DeviceContext4 *gpu_context;
++    ID3D11Fence *gpu_done, *gpu_taken;
++    HANDLE gpu_done_handle, gpu_taken_handle;
++    UINT64 gpu_done_value;          /* stream thread */
++    UINT64 gpu_taken_value;         /* UI thread */
 +#endif
 +#ifdef LINUX_HWACCEL
 +    AVBufferRef *hw_device_ctx;
@@ -2317,9 +2322,11 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 + * Graphics 4600 and 30 ms on an RTX 2060 SUPER (2026-12-28), on the thread that receives the stream: 16 and 30 fps of
 + * 60. Instead the decoder's device converts it with the video processor (NV12/P010 to BGRA, scaled down when the window
 + * is smaller) into one of three textures it shares with the renderer's device, and the UI thread copies the newest into
-+ * an SDL texture. A keyed mutex orders the two devices on the GPU; neither thread waits for a picture to be finished.
++ * an SDL texture. Two shared fences order the devices on the GPU: the copy waits for the conversion, and a texture is
++ * not written again before its copy is done. Neither thread waits. (Not a keyed mutex: SDL 2 makes its device through
++ * CreateDXGIFactory, and such a device refuses them with E_INVALIDARG. Measured on Intel and NVIDIA, 2026-12-29.)
 + *
-+ * Needs SDL's direct3d11 renderer on the same adapter. Anything missing or failing: gpu_state = -1, and the pictures
++ * Needs SDL's direct3d11 renderer on the same adapter, and Windows 10 1703 for the fences. Anything missing or failing: gpu_state = -1, and the pictures
 + * are read back as before.
 + * ---------------------------------------------------------------------------------------------- */
 +
@@ -2331,8 +2338,9 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    struct {
 +        unsigned long serial;
 +        ID3D11Texture2D *texture;
-+        IDXGIKeyedMutex *mutex;
 +    } opened[GPU_SLOTS];
++    ID3D11Fence *done, *taken;      /* the instance's, as the renderer's device sees them */
++    ID3D11DeviceContext4 *context;
 +    SDL_Texture *target;            /* whose texture `target_d3d` is; compared, never dereferenced */
 +    ID3D11Texture2D *target_d3d;
 +    ID3D11Device *device;           /* not a reference: compared, to notice a renderer that was reset */
@@ -2342,9 +2350,11 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +
 +static void gpu_ui_release(void) {
 +    for (int i = 0; i < GPU_SLOTS; i++) {
-+        if (GpuUi.opened[i].mutex != NULL) { IDXGIKeyedMutex_Release(GpuUi.opened[i].mutex); }
 +        if (GpuUi.opened[i].texture != NULL) { ID3D11Texture2D_Release(GpuUi.opened[i].texture); }
 +    }
++    if (GpuUi.done != NULL) { ID3D11Fence_Release(GpuUi.done); }
++    if (GpuUi.taken != NULL) { ID3D11Fence_Release(GpuUi.taken); }
++    if (GpuUi.context != NULL) { ID3D11DeviceContext4_Release(GpuUi.context); }
 +    if (GpuUi.target_d3d != NULL) { ID3D11Texture2D_Release(GpuUi.target_d3d); }
 +    memset(&GpuUi, 0, sizeof(GpuUi));
 +}
@@ -2352,7 +2362,6 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +/* Stream thread (or the last owner). */
 +static void gpu_slot_release(GpuSlot *slot) {
 +    if (slot->view != NULL) { ID3D11VideoProcessorOutputView_Release(slot->view); }
-+    if (slot->mutex != NULL) { IDXGIKeyedMutex_Release(slot->mutex); }
 +    if (slot->texture != NULL) { ID3D11Texture2D_Release(slot->texture); }
 +    memset(slot, 0, sizeof(*slot));
 +}
@@ -2391,6 +2400,11 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    for (int i = 0; i < GPU_SLOTS; i++) {
 +        gpu_slot_release(&inst->gpu_slots[i]);
 +    }
++    if (inst->gpu_done_handle != NULL) { CloseHandle(inst->gpu_done_handle); }
++    if (inst->gpu_taken_handle != NULL) { CloseHandle(inst->gpu_taken_handle); }
++    if (inst->gpu_done != NULL) { ID3D11Fence_Release(inst->gpu_done); }
++    if (inst->gpu_taken != NULL) { ID3D11Fence_Release(inst->gpu_taken); }
++    if (inst->gpu_context != NULL) { ID3D11DeviceContext4_Release(inst->gpu_context); }
 +}
 +
 +static void gpu_give_up(SS4S_VideoInstance *inst, const char *what, HRESULT hr) {
@@ -2420,6 +2434,31 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        inst->gpu_state = -1;
 +        LibContext->Log(SS4S_LogLevelWarn, "FFmpeg", "Pictures are copied through memory: the window is drawn by %s",
 +                        info.name != NULL ? info.name : "?");
++    }
++    if (inst->gpu_state < 0) {
++        return;
++    }
++    const AVD3D11VADeviceContext *d3d = d3d11va_device_context(inst->hw_device_ctx);
++    ID3D11Device5 *device = NULL;
++    HRESULT hr = ID3D11Device_QueryInterface(d3d->device, &IID_ID3D11Device5, (void **) &device);
++    if (SUCCEEDED(hr)) {
++        hr = ID3D11DeviceContext_QueryInterface(d3d->device_context, &IID_ID3D11DeviceContext4, (void **) &inst->gpu_context);
++    }
++    if (SUCCEEDED(hr)) {
++        hr = ID3D11Device5_CreateFence(device, 0, D3D11_FENCE_FLAG_SHARED, &IID_ID3D11Fence, (void **) &inst->gpu_done);
++    }
++    if (SUCCEEDED(hr)) {
++        hr = ID3D11Device5_CreateFence(device, 0, D3D11_FENCE_FLAG_SHARED, &IID_ID3D11Fence, (void **) &inst->gpu_taken);
++    }
++    if (SUCCEEDED(hr)) {
++        hr = ID3D11Fence_CreateSharedHandle(inst->gpu_done, NULL, GENERIC_ALL, NULL, &inst->gpu_done_handle);
++    }
++    if (SUCCEEDED(hr)) {
++        hr = ID3D11Fence_CreateSharedHandle(inst->gpu_taken, NULL, GENERIC_ALL, NULL, &inst->gpu_taken_handle);
++    }
++    if (device != NULL) { ID3D11Device5_Release(device); }
++    if (FAILED(hr)) {
++        gpu_give_up(inst, "fences", hr);
 +    }
 +}
 +
@@ -2476,13 +2515,10 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +            .Width = (UINT) w, .Height = (UINT) h, .MipLevels = 1, .ArraySize = 1,
 +            .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT,
 +            .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-+            .MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
++            .MiscFlags = D3D11_RESOURCE_MISC_SHARED,
 +        };
 +        IDXGIResource *resource = NULL;
 +        hr = ID3D11Device_CreateTexture2D(d3d->device, &desc, NULL, &slot->texture);
-+        if (SUCCEEDED(hr)) {
-+            hr = ID3D11Texture2D_QueryInterface(slot->texture, &IID_IDXGIKeyedMutex, (void **) &slot->mutex);
-+        }
 +        if (SUCCEEDED(hr)) {
 +            hr = ID3D11Texture2D_QueryInterface(slot->texture, &IID_IDXGIResource, (void **) &resource);
 +        }
@@ -2556,14 +2592,14 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +            return false;
 +        }
 +    }
-+    hr = IDXGIKeyedMutex_AcquireSync(slot->mutex, 0, 100);
-+    if (hr != S_OK) {
-+        gpu_give_up(inst, "shared texture is held", hr);
-+        return false;
++    if (slot->taken != 0) {
++        ID3D11DeviceContext4_Wait(inst->gpu_context, inst->gpu_taken, slot->taken);
 +    }
 +    const D3D11_VIDEO_PROCESSOR_STREAM stream = {.Enable = TRUE, .pInputSurface = inst->gpu_inputs[slice]};
 +    hr = ID3D11VideoContext_VideoProcessorBlt(d3d->video_context, inst->gpu_processor, slot->view, 0, 1, &stream);
-+    IDXGIKeyedMutex_ReleaseSync(slot->mutex, 0);   /* also submits the work */
++    slot->done = ++inst->gpu_done_value;
++    ID3D11DeviceContext4_Signal(inst->gpu_context, inst->gpu_done, slot->done);
++    ID3D11DeviceContext_Flush(d3d->device_context);
 +    if (FAILED(hr)) {
 +        gpu_give_up(inst, "conversion", hr);
 +        return false;
@@ -2618,7 +2654,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +
 +/* UI thread, proxy lock held: the newest shared picture into inst->texture. */
 +static void gpu_take(SS4S_VideoInstance *inst, int index) {
-+    const GpuSlot *slot = &inst->gpu_slots[index];   /* the stream thread leaves gpu_busy alone */
++    GpuSlot *slot = &inst->gpu_slots[index];   /* the stream thread leaves gpu_busy alone */
 +    ID3D11Device *device = SDL_RenderGetD3D11Device(inst->renderer);   /* a reference */
 +    HRESULT hr = E_FAIL;
 +    const char *what = "renderer device";
@@ -2627,19 +2663,32 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    }
 +    if (GpuUi.device != device || GpuUi.instance_serial != inst->gpu_serial) {
 +        gpu_ui_release();
++        ID3D11Device5 *device5 = NULL;
++        ID3D11DeviceContext *context = NULL;
++        what = "opening the fences";
++        ID3D11Device_GetImmediateContext(device, &context);
++        hr = ID3D11DeviceContext_QueryInterface(context, &IID_ID3D11DeviceContext4, (void **) &GpuUi.context);
++        ID3D11DeviceContext_Release(context);
++        if (SUCCEEDED(hr)) {
++            hr = ID3D11Device_QueryInterface(device, &IID_ID3D11Device5, (void **) &device5);
++        }
++        if (SUCCEEDED(hr)) {
++            hr = ID3D11Device5_OpenSharedFence(device5, inst->gpu_done_handle, &IID_ID3D11Fence, (void **) &GpuUi.done);
++        }
++        if (SUCCEEDED(hr)) {
++            hr = ID3D11Device5_OpenSharedFence(device5, inst->gpu_taken_handle, &IID_ID3D11Fence, (void **) &GpuUi.taken);
++        }
++        if (device5 != NULL) { ID3D11Device5_Release(device5); }
++        if (FAILED(hr)) { goto failed; }
 +        GpuUi.device = device;
 +        GpuUi.instance_serial = inst->gpu_serial;
 +    }
 +    what = "opening the shared texture";
 +    if (GpuUi.opened[index].serial != slot->serial) {
-+        if (GpuUi.opened[index].mutex != NULL) { IDXGIKeyedMutex_Release(GpuUi.opened[index].mutex); }
 +        if (GpuUi.opened[index].texture != NULL) { ID3D11Texture2D_Release(GpuUi.opened[index].texture); }
 +        memset(&GpuUi.opened[index], 0, sizeof(GpuUi.opened[index]));
 +        hr = ID3D11Device_OpenSharedResource(device, slot->handle, &IID_ID3D11Texture2D,
 +                                             (void **) &GpuUi.opened[index].texture);
-+        if (FAILED(hr)) { goto failed; }
-+        hr = ID3D11Texture2D_QueryInterface(GpuUi.opened[index].texture, &IID_IDXGIKeyedMutex,
-+                                            (void **) &GpuUi.opened[index].mutex);
 +        if (FAILED(hr)) { goto failed; }
 +        GpuUi.opened[index].serial = slot->serial;
 +    }
@@ -2657,16 +2706,13 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +            goto failed;
 +        }
 +    }
-+    what = "waiting for the shared texture";
-+    hr = IDXGIKeyedMutex_AcquireSync(GpuUi.opened[index].mutex, 0, 100);
-+    if (hr != S_OK) { goto failed; }
-+    ID3D11DeviceContext *context = NULL;
 +    SDL_RenderFlush(inst->renderer);
-+    ID3D11Device_GetImmediateContext(device, &context);
-+    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *) GpuUi.target_d3d,
-+                                     (ID3D11Resource *) GpuUi.opened[index].texture);
-+    ID3D11DeviceContext_Release(context);
-+    IDXGIKeyedMutex_ReleaseSync(GpuUi.opened[index].mutex, 0);
++    ID3D11DeviceContext4_Wait(GpuUi.context, GpuUi.done, slot->done);
++    ID3D11DeviceContext4_CopyResource(GpuUi.context, (ID3D11Resource *) GpuUi.target_d3d,
++                                      (ID3D11Resource *) GpuUi.opened[index].texture);
++    slot->taken = ++inst->gpu_taken_value;   /* this slot is gpu_busy: the stream thread does not look at it yet */
++    ID3D11DeviceContext4_Signal(GpuUi.context, GpuUi.taken, slot->taken);
++    ID3D11DeviceContext4_Flush(GpuUi.context);
 +    inst->pic_w = slot->w;
 +    inst->pic_h = slot->h;
 +    inst->gpu_drawn++;
