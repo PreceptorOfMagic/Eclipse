@@ -31,6 +31,10 @@
 #include "stream/video/coop_tunables.h"
 #include "stream/video/coop_session.h"
 #include "stream/video/coop_secondary.h"
+#if defined(_WIN32)
+#include "platform/windows/pad_rescue_win.h"
+#include "ui/streaming/streaming.controller.h"
+#endif
 #include "ui/root.h"
 #include "util/bus.h"
 #include "util/user_event.h"
@@ -415,6 +419,20 @@ void app_run_loop(app_t *app) {
     /* Attach/detach Steam Controller slots BEFORE the events are processed, so the device-added
      * event SDL queues for a new virtual controller is handled in this same loop. */
     steam_triton_pump();
+#if defined(_WIN32)
+    pad_rescue_pump();
+    /* Once per run and briefly: a controller may be plugged in only to charge. */
+    static bool asleep_told;
+    static Uint32 asleep_told_at;
+    if (app->session != NULL && !asleep_told && pad_rescue_asleep()) {
+        streaming_notice_show(locstr("Your Xbox controller is plugged in but not on. Press its Xbox button."));
+        asleep_told = true;
+        asleep_told_at = SDL_GetTicks();
+    } else if (asleep_told_at != 0 && (!pad_rescue_asleep() || SDL_GetTicks() - asleep_told_at > 8000)) {
+        streaming_notice_show(NULL);
+        asleep_told_at = 0;
+    }
+#endif
     app_process_events(app);
     const uint32_t pumped = input_trace_enabled ? SDL_GetTicks() : 0;
     lv_task_handler();

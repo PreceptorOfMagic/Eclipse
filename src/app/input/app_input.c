@@ -4,6 +4,9 @@
 #include "input_gamepad_mapping.h"
 #include "steam_triton.h"
 #include "platform/pad_ownership.h"
+#if defined(_WIN32)
+#include "platform/windows/pad_rescue_win.h"
+#endif
 
 #include "lvgl/lv_sdl_drv_input.h"
 
@@ -20,7 +23,12 @@ void app_input_init(app_input_t *input, app_t *app) {
      * override): nintendo_layout decides from there whether that pad is swapped (input_gamepad.c). */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "1");
 #endif
+    /* A previous run that crashed or was killed mid co-op may have left controllers hidden from
+     * this PC (pad_ownership_win.c state file): undo that BEFORE SDL looks for them, or this run
+     * misses them as well. No-op otherwise. */
+    pad_own_startup_recover();
 #if defined(_WIN32)
+    pad_rescue_before_sdl();
     /* Xbox controllers through XInput, not raw input. With raw input on (SDL 2.32's default) SDL adds them ONLY from
      * there, and one that raw input cannot open is dropped without a word although XInput still has it: a user's log
      * listed their DualSense and not the Xbox pad beside it, which Steam Link did see (2026-12-24). Same picture made on
@@ -30,6 +38,10 @@ void app_input_init(app_input_t *input, app_t *app) {
     SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
 #endif
     SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER);
+#if defined(_WIN32)
+    pad_rescue_after_sdl();
+    pad_rescue_start();
+#endif
 #if TARGET_ANDROID
     /* The database is kept to choose from as each controller connects (input_gamepad_mapping.c). */
     app_input_load_gamepad_db(app->settings.condb_path);
@@ -37,9 +49,6 @@ void app_input_init(app_input_t *input, app_t *app) {
     /* Steam Controller (2026) puck: SDL2 cannot see it; steam_triton.c presents its slots as
      * virtual game controllers (setting `steam_controller`). */
     steam_triton_init();
-    /* A previous run that crashed or was killed mid co-op may have left controllers hidden from
-     * this PC (pad_ownership_win.c state file): undo that first. No-op otherwise. */
-    pad_own_startup_recover();
     input->max_num_gamepads = APP_GAMEPAD_SLOTS;
     input->gamepads_count = 0;
     for (int i = 0; i < input->max_num_gamepads; i++) {
@@ -64,6 +73,9 @@ void app_input_deinit(app_input_t *input) {
         SDL_FreeCursor(input->blank_cursor_surface->userdata);
     }
     SDL_FreeSurface(input->blank_cursor_surface);
+#if defined(_WIN32)
+    pad_rescue_stop();
+#endif
     steam_triton_deinit();
     SDL_QuitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER);
 }

@@ -117,6 +117,12 @@ bool pad_own_active(void);
  *  reopened see the pads again. Safe to call any time. Slow when it reopens Steam: worker thread. */
 void pad_own_session_end(void);
 
+#if defined(_WIN32)
+/** Put Eclipse on HidHide's list of programs that may see hidden controllers, or take it off again (only if this call
+ *  put it there). false = HidHide is not there, or refused. */
+bool pad_own_allow_self(bool allow);
+#endif
+
 /** At startup: undo what a previous Eclipse left hidden if it crashed or was killed. */
 void pad_own_startup_recover(void);
 

@@ -642,6 +642,8 @@ else ()
         target_link_libraries(moonlight-lib PUBLIC cfgmgr32)
         # The controllers Windows itself has, for the diagnostic report (SetupAPI, cfgmgr32 and user32, linked above).
         target_sources(moonlight-lib PRIVATE src/app/platform/windows/pad_view_win.c)
+        # ...and the ones SDL leaves out, brought back (Windows.Gaming.Input is loaded at run time).
+        target_sources(moonlight-lib PRIVATE src/app/platform/windows/pad_rescue_win.c)
         # The taskbar icon's right-click menu (src/app/platform/taskbar_menu.h): a jump list built with
         # the shell's COM objects (ole32 + the uuid library for their CLSIDs/IIDs).
         target_sources(moonlight-lib PRIVATE src/app/platform/windows/taskbar_menu_win.c)

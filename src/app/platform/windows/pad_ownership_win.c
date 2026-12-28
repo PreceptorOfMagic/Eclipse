@@ -508,6 +508,37 @@ bool pad_own_hide(const pad_own_pad_t *pads, int count, char *err, size_t err_le
     return ok;
 }
 
+bool pad_own_allow_self(bool allow) {
+    static bool added;
+    if (!allow && !added) {
+        return true;
+    }
+    static WCHAR list[HH_LIST_MAX];
+    WCHAR self[MAX_PATH * 2];
+    size_t len = 0;
+    SDL_LockMutex(lock_get());
+    HANDLE h = hh_open();
+    bool inverse = false;
+    /* Inverse list: being on it would take the controllers AWAY. */
+    bool ok = h != INVALID_HANDLE_VALUE && self_image_name(self, MAX_PATH * 2) &&
+              hh_get_bool(h, IOCTL_HH_GET_WLINVERSE, &inverse) && !inverse &&
+              hh_get_list(h, IOCTL_HH_GET_WHITELIST, list, &len);
+    if (ok && allow != multisz_contains(list, self)) {
+        if (allow) {
+            ok = multisz_add(list, &len, self);
+        } else {
+            multisz_remove(list, &len, self);
+        }
+        ok = ok && hh_set_list(h, IOCTL_HH_SET_WHITELIST, list, len);
+        added = allow && ok;
+    }
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+    }
+    SDL_UnlockMutex(lock_get());
+    return ok;
+}
+
 bool pad_own_active(void) {
     return g_state.active;
 }
