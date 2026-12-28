@@ -194,7 +194,7 @@ static bool self_image_name(WCHAR *out, size_t out_len) {
 
 /* ------------------------------------------------------------------ state (crash recovery) */
 
-#define STATE_MAX_ADDED PAD_OWN_MAX_PADS
+#define STATE_MAX_ADDED (2 * PAD_OWN_MAX_PADS)   /* a wired Xbox controller is two devices (xusb_device_of) */
 
 typedef struct own_state_t {
     bool active;                         /* we have something hidden */
@@ -358,13 +358,90 @@ static bool interface_path_to_instance(const char *path, char *out, size_t len) 
     return CM_Locate_DevNodeA(&dev, out, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
 }
 
+/*
+ * The device XInput reads the Xbox controller @p instance through, and the path of its driver interface. Over Bluetooth
+ * it is the controller's HID device itself; over USB it is the one that device hangs from.
+ */
+static bool xusb_device_of(const char *instance, char id[MAX_DEVICE_ID_LEN], char *path, ULONG path_len) {
+    static const GUID xusb = {0xEC87F1E3, 0xC13B, 0x4100, {0xB5, 0xF7, 0x8B, 0x84, 0xD5, 0x42, 0x60, 0xCB}};
+    DEVINST dev;
+    SDL_strlcpy(id, instance, MAX_DEVICE_ID_LEN);
+    if (CM_Locate_DevNodeA(&dev, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+        return false;
+    }
+    for (int up = 0; up < 3; up++) {
+        path[0] = 0;
+        if (CM_Get_Device_IDA(dev, id, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS &&
+            CM_Get_Device_Interface_ListA((GUID *) &xusb, id, path, path_len,
+                                          CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS && path[0] != 0) {
+            return true;
+        }
+        if (CM_Get_Parent(&dev, dev, 0) != CR_SUCCESS) {
+            break;
+        }
+    }
+    return false;
+}
+
+/* The device to hide besides @p instance, so XInput programs lose the controller too. Not a receiver with several
+ * controllers on it: hiding that takes them all away. */
+static bool xusb_parent_to_hide(const char *instance, char id[MAX_DEVICE_ID_LEN]) {
+    char path[512], child_id[MAX_DEVICE_ID_LEN];
+    DEVINST dev, child;
+    if (!xusb_device_of(instance, id, path, sizeof(path)) || _stricmp(id, instance) == 0 ||
+        CM_Locate_DevNodeA(&dev, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+        return false;
+    }
+    int pads = 0;
+    for (CONFIGRET r = CM_Get_Child(&child, dev, 0); r == CR_SUCCESS; r = CM_Get_Sibling(&child, child, 0)) {
+        if (CM_Get_Device_IDA(child, child_id, sizeof(child_id), 0) == CR_SUCCESS && strstr(child_id, "IG_") != NULL) {
+            pads++;
+        }
+    }
+    if (pads > 1) {
+        plog("%s has %d controllers: XInput programs keep seeing the hidden one", id, pads);
+    }
+    return pads <= 1;
+}
+
 #if SDL_VERSION_ATLEAST(2, 24, 0)
 /*
  * The device id of an Xbox controller SDL reads through XInput ("XInput#<slot>"), which says nothing about the device.
  * Raw input lists the XInput-type devices (IG_ in their path) with the same vendor and product, so one controller of a
- * model is matched exactly. Of several alike each gets a device of its own, in slot order: Windows does not say which is
- * which, so hiding all of them is right, and hiding one of them may hide its twin instead.
+ * model is matched exactly. Of several alike the Xbox driver says which player light each shows, which is the slot. Where
+ * it does not, each gets a device of its own in list order: hiding all is right, hiding one may hide its twin instead.
+ * A driver may tell XInput another product than the device has: then it is the only device no slot accounts for.
  */
+static int xinput_slot_of(const char *instance) {
+    char id[MAX_DEVICE_ID_LEN], path[512];
+    if (!xusb_device_of(instance, id, path, sizeof(path))) {
+        return -1;
+    }
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                           0, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    BYTE in[3] = {0x01, 0x01, 0}, led[3] = {0};     /* version 1.1, first controller of the device */
+    DWORD got = 0;
+    const BOOL ok = DeviceIoControl(h, 0x8000E008 /* IOCTL_XUSB_GET_LED_STATE */, in, sizeof(in), led, sizeof(led),
+                                    &got, NULL);
+    CloseHandle(h);
+    /* 2-5: flashing, then on for player 1-4; 6-9: on for player 1-4 */
+    return ok && got == sizeof(led) && led[2] >= 2 && led[2] <= 9 ? (led[2] - 2) % 4 : -1;
+}
+
+static bool xinput_slot_is(Uint16 vendor, Uint16 product) {
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        const char *p = SDL_JoystickPathForIndex(i);
+        if (p != NULL && strncmp(p, "XInput#", 7) == 0 && SDL_JoystickGetDeviceVendor(i) == vendor &&
+            SDL_JoystickGetDeviceProduct(i) == product) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool xinput_path_to_instance(const char *jpath, SDL_Joystick *joy, char *out, size_t len) {
     unsigned slot = 0;
     if (sscanf(jpath, "XInput#%u", &slot) != 1) {
@@ -383,8 +460,9 @@ static bool xinput_path_to_instance(const char *jpath, SDL_Joystick *joy, char *
     RAWINPUTDEVICELIST list[128];
     UINT count = sizeof(list) / sizeof(list[0]);
     const UINT got = GetRawInputDeviceList(list, &count, sizeof(list[0]));
-    int alike = 0;
-    bool found = false;
+    int alike = 0, unclaimed = 0;
+    bool found = false, by_light = false;
+    char spare[512] = "";
     for (UINT i = 0; got != (UINT) -1 && i < got; i++) {
         RID_DEVICE_INFO info = {.cbSize = sizeof(info)};
         UINT size = sizeof(info);
@@ -392,17 +470,34 @@ static bool xinput_path_to_instance(const char *jpath, SDL_Joystick *joy, char *
         UINT path_len = sizeof(path) - 1;
         if (list[i].dwType != RIM_TYPEHID ||
             GetRawInputDeviceInfoA(list[i].hDevice, RIDI_DEVICEINFO, &info, &size) == (UINT) -1 ||
-            info.hid.dwVendorId != vendor || info.hid.dwProductId != product ||
             GetRawInputDeviceInfoA(list[i].hDevice, RIDI_DEVICENAME, path, &path_len) == (UINT) -1 ||
             strstr(path, "IG_") == NULL) {
             continue;
         }
-        if (alike++ == before) {
-            found = interface_path_to_instance(path, out, len);
+        if (info.hid.dwVendorId != vendor || info.hid.dwProductId != product) {
+            if (!xinput_slot_is((Uint16) info.hid.dwVendorId, (Uint16) info.hid.dwProductId)) {
+                unclaimed++;
+                SDL_strlcpy(spare, path, sizeof(spare));
+            }
+            continue;
         }
+        char instance[320];
+        if (!by_light && interface_path_to_instance(path, instance, sizeof(instance))) {
+            by_light = xinput_slot_of(instance) == (int) slot;
+            if (by_light || alike == before) {
+                SDL_strlcpy(out, instance, len);
+                found = true;
+            }
+        }
+        alike++;
     }
     if (alike > 1) {
-        plog("%d Xbox controllers %04x:%04x: matched to their devices by order", alike, vendor, product);
+        plog("%d Xbox controllers %04x:%04x: slot %u matched to its device by %s", alike, vendor, product, slot,
+             by_light ? "player light" : "order");
+    }
+    if (alike == 0 && unclaimed == 1) {
+        found = interface_path_to_instance(spare, out, len);
+        plog("Xbox controller %04x:%04x: taken to be %s, the only one left", vendor, product, found ? out : "none");
     }
     return found;
 }
@@ -446,6 +541,22 @@ int pad_own_last_hidden(pad_own_pad_t *out, int max) {
     return n;
 }
 
+/* Add @p instance to the blacklist @p list and to our state, unless it is on it (by us earlier, or by the user). */
+static bool hide_add(WCHAR *list, size_t *len, const char *instance) {
+    WCHAR inst[320];
+    MultiByteToWideChar(CP_UTF8, 0, instance, -1, inst, 320);
+    if (multisz_contains(list, inst)) {
+        return true;
+    }
+    if (!multisz_add(list, len, inst)) {
+        return false;
+    }
+    if (g_state.added_count < STATE_MAX_ADDED) {
+        wcsncpy(g_state.added[g_state.added_count++], inst, 319);
+    }
+    return true;
+}
+
 bool pad_own_hide(const pad_own_pad_t *pads, int count, char *err, size_t err_len) {
     SDL_LockMutex(lock_get());
     last_hidden_count = 0;
@@ -471,14 +582,10 @@ bool pad_own_hide(const pad_own_pad_t *pads, int count, char *err, size_t err_le
     }
     if (ok && hh_get_list(h, IOCTL_HH_GET_BLACKLIST, list, &len)) {
         for (int i = 0; i < count && ok; i++) {
-            WCHAR inst[320];
-            MultiByteToWideChar(CP_UTF8, 0, pads[i].instance, -1, inst, 320);
-            if (multisz_contains(list, inst)) {
-                continue;                        /* already hidden (by us earlier, or by the user) */
-            }
-            ok = multisz_add(list, &len, inst);
-            if (ok && g_state.added_count < STATE_MAX_ADDED) {
-                wcsncpy(g_state.added[g_state.added_count++], inst, 319);
+            char parent[MAX_DEVICE_ID_LEN];
+            ok = hide_add(list, &len, pads[i].instance);
+            if (ok && pads[i].kind == PAD_OWN_KIND_XBOX && xusb_parent_to_hide(pads[i].instance, parent)) {
+                ok = hide_add(list, &len, parent);
             }
         }
         ok = ok && hh_set_list(h, IOCTL_HH_SET_BLACKLIST, list, len);
@@ -944,7 +1051,8 @@ static void routes_discover(void) {
     int nn = 0;
     for (int i = 0; i < g_state.added_count; i++) {
         DEVINST d;
-        if (CM_Locate_DevNodeW(&d, g_state.added[i], CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+        if (_wcsnicmp(g_state.added[i], L"HID\\", 4) != 0 ||      /* an Xbox controller's parent: seen from its child */
+            CM_Locate_DevNodeW(&d, g_state.added[i], CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
             continue;
         }
         for (int up = 0; up < 3; up++) {          /* the pad's node and two parents (a USB interface, a receiver) */
@@ -1160,9 +1268,9 @@ void pad_own_scan(pad_own_scan_t *out) {
     for (int i = 0; i < g_route_count && i < 4; i++) {
         SDL_strlcpy(out->route[i], g_routes[i].display, sizeof(out->route[i]));
     }
-    WCHAR pdo[PAD_OWN_MAX_PADS][128];
+    WCHAR pdo[STATE_MAX_ADDED][128];
     SDL_LockMutex(lock_get());
-    const int npdo = pad_pdo_names(pdo, PAD_OWN_MAX_PADS);
+    const int npdo = pad_pdo_names(pdo, STATE_MAX_ADDED);
     SDL_UnlockMutex(lock_get());
     if (npdo == 0) {
         return;
