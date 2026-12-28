@@ -497,9 +497,9 @@ static void attach(rescue_t *slot) {
     desc.vendor_id = slot->id.vendor;
     desc.product_id = slot->id.product;
     desc.axis_mask = (1u << SDL_CONTROLLER_AXIS_MAX) - 1;
-    for (size_t i = 0; i < SDL_arraysize(button_map); i++) {
-        desc.button_mask |= 1u << button_map[i].to;
-    }
+    /* All of them, also those Windows does not report (Guide): SDL numbers a virtual controller's buttons by counting the
+     * ones in this mask, so a gap moves every button after it (left shoulder came out as right, 2026-12-29). */
+    desc.button_mask = (1u << SDL_CONTROLLER_BUTTON_MAX) - 1;
     desc.name = slot->id.vendor == 0x045e ? "Xbox Controller" : "Game Controller";
     desc.userdata = slot;
     desc.Rumble = virtual_rumble;
