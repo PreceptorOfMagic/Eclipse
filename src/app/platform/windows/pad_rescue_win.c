@@ -425,7 +425,17 @@ static bool find_asleep(void) {
 }
 
 bool pad_rescue_asleep(void) {
-    return SDL_AtomicGet(&g_asleep) == 2;
+    if (SDL_AtomicGet(&g_asleep) != 2) {
+        return false;
+    }
+    /* Someone playing with another Xbox controller does not need telling. */
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        const SDL_GameControllerType type = SDL_GameControllerTypeForIndex(i);
+        if (type == SDL_CONTROLLER_TYPE_XBOX360 || type == SDL_CONTROLLER_TYPE_XBOXONE) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* ------------------------------------------------------------------ the watcher and the pump */
