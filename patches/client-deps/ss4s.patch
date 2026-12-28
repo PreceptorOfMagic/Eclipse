@@ -1227,7 +1227,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df59719f89e80
 --- /dev/null
 +++ b/modules/ffmpeg/ffmpegvid.c
-@@ -0,0 +1,2389 @@
+@@ -0,0 +1,2463 @@
 +/*
 + * SS4S video module: FFmpeg decode + SDL presentation, for desktop platforms.
 + *
@@ -1355,6 +1355,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +#ifdef _WIN32
 +#define GPU_SLOTS 3     /* one shown or being copied, one newest, one being written */
 +#define GPU_INPUTS 64   /* surfaces in the decoder's array texture */
++#define GPU_TIMED 16    /* pictures being timed at once */
 +
 +/* One texture the decoder's device writes and the renderer's device reads. */
 +typedef struct GpuSlot {
@@ -1421,6 +1422,14 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    HANDLE gpu_done_handle, gpu_taken_handle;
 +    UINT64 gpu_done_value;          /* stream thread */
 +    UINT64 gpu_taken_value;         /* UI thread */
++    struct {
++        UINT64 value;
++        uint32_t begin;
++    } gpu_timer[GPU_TIMED];         /* under `lock`, with the next three */
++    unsigned int gpu_timer_read, gpu_timer_write;
++    bool gpu_timer_stop;
++    SDL_sem *gpu_timer_wake;
++    SDL_Thread *gpu_timer_thread;
 +#endif
 +#ifdef LINUX_HWACCEL
 +    AVBufferRef *hw_device_ctx;
@@ -2395,7 +2404,67 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    }
 +}
 +
++/* Decoder latency, from the packet to the converted picture. The stream thread only hands the work over, so this one
++ * waits for the GPU to say it is done. */
++static int SDLCALL gpu_timer_main(void *data) {
++    SS4S_VideoInstance *inst = data;
++    HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
++    for (;;) {
++        SDL_SemWait(inst->gpu_timer_wake);
++        SDL_LockMutex(inst->lock);
++        const bool stop = inst->gpu_timer_stop, some = inst->gpu_timer_read != inst->gpu_timer_write;
++        UINT64 value = 0;
++        uint32_t begin = 0;
++        if (some) {
++            value = inst->gpu_timer[inst->gpu_timer_read % GPU_TIMED].value;
++            begin = inst->gpu_timer[inst->gpu_timer_read % GPU_TIMED].begin;
++            inst->gpu_timer_read++;
++        }
++        SDL_UnlockMutex(inst->lock);
++        if (stop) {
++            break;
++        }
++        if (some && event != NULL && SUCCEEDED(ID3D11Fence_SetEventOnCompletion(inst->gpu_done, value, event)) &&
++            WaitForSingleObject(event, 1000) == WAIT_OBJECT_0) {
++            LibContext->VideoStats.EndFrame(inst->player, begin);
++        }
++    }
++    if (event != NULL) { CloseHandle(event); }
++    return 0;
++}
++
++/* Stream thread, after gpu_present(). */
++static void gpu_time(SS4S_VideoInstance *inst, uint32_t begin) {
++    if (inst->gpu_timer_thread == NULL) {
++        LibContext->VideoStats.EndFrame(inst->player, begin);
++        return;
++    }
++    SDL_LockMutex(inst->lock);
++    const bool room = inst->gpu_timer_write - inst->gpu_timer_read < GPU_TIMED;
++    if (room) {
++        inst->gpu_timer[inst->gpu_timer_write % GPU_TIMED].value = inst->gpu_done_value;
++        inst->gpu_timer[inst->gpu_timer_write % GPU_TIMED].begin = begin;
++        inst->gpu_timer_write++;
++    }
++    SDL_UnlockMutex(inst->lock);
++    if (room) {
++        SDL_SemPost(inst->gpu_timer_wake);
++    }
++}
++
 +static void gpu_release(SS4S_VideoInstance *inst) {
++    if (inst->gpu_timer_thread != NULL) {
++        SDL_LockMutex(inst->lock);
++        inst->gpu_timer_stop = true;
++        SDL_UnlockMutex(inst->lock);
++        SDL_SemPost(inst->gpu_timer_wake);
++        SDL_WaitThread(inst->gpu_timer_thread, NULL);
++        inst->gpu_timer_thread = NULL;
++    }
++    if (inst->gpu_timer_wake != NULL) {
++        SDL_DestroySemaphore(inst->gpu_timer_wake);
++        inst->gpu_timer_wake = NULL;
++    }
 +    gpu_processor_release(inst);
 +    for (int i = 0; i < GPU_SLOTS; i++) {
 +        gpu_slot_release(&inst->gpu_slots[i]);
@@ -2459,6 +2528,11 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    if (device != NULL) { ID3D11Device5_Release(device); }
 +    if (FAILED(hr)) {
 +        gpu_give_up(inst, "fences", hr);
++        return;
++    }
++    inst->gpu_timer_wake = inst->player != NULL ? SDL_CreateSemaphore(0) : NULL;
++    if (inst->gpu_timer_wake != NULL) {
++        inst->gpu_timer_thread = SDL_CreateThread(gpu_timer_main, "GpuTimer", inst);
 +    }
 +}
 +
@@ -3407,7 +3481,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        if (gpu_present(instance, instance->frame)) {
 +            av_frame_unref(instance->frame);
 +            if (stats_open) {
-+                LibContext->VideoStats.EndFrame(instance->player, stats_begin);
++                gpu_time(instance, stats_begin);
 +                stats_open = false;
 +            }
 +            continue;

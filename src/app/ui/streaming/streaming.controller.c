@@ -914,7 +914,7 @@ static void on_view_created(lv_fragment_t *self, lv_obj_t *view) {
 
     lv_obj_t *notice = lv_obj_create(lv_layer_sys());
     lv_obj_set_size(notice, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_align(notice, LV_ALIGN_TOP_RIGHT, -LV_DPX(20), LV_DPX(20));
+    lv_obj_align(notice, LV_ALIGN_TOP_LEFT, LV_DPX(20), LV_DPX(20));   /* the performance panel is at the right */
     lv_obj_set_style_radius(notice, LV_DPX(5), 0);
     lv_obj_set_style_pad_hor(notice, LV_DPX(5), 0);
     lv_obj_set_style_pad_ver(notice, LV_DPX(3), 0);
