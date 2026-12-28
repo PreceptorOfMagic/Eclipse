@@ -25,6 +25,7 @@
 #define COBJMACROS
 #include <initguid.h>
 #include <dxgi.h>
+#include "platform/windows/pad_view_win.h"
 #else
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -570,6 +571,12 @@ static const char *pad_type_name(SDL_GameController *gc) {
 
 static void section_input(sbuf_t *b, app_t *app) {
     app_input_t *input = &app->input;
+#if defined(_WIN32)
+    /* Windows' own list first: a controller missing below but present here was lost by SDL, not by Windows. */
+    char windows_pads[4096];
+    pad_view_describe(windows_pads, sizeof(windows_pads));
+    sb_add(b, "%s", windows_pads);
+#endif
     sb_add(b, "Controllers in use: %d\n", (int) input->gamepads_count);
     for (size_t i = 0; i < input->gamepads_count; i++) {
         app_gamepad_state_t *gp = &input->gamepads[i];
