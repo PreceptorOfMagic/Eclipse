@@ -1227,7 +1227,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df59719f89e80
 --- /dev/null
 +++ b/modules/ffmpeg/ffmpegvid.c
-@@ -0,0 +1,2463 @@
+@@ -0,0 +1,2471 @@
 +/*
 + * SS4S video module: FFmpeg decode + SDL presentation, for desktop platforms.
 + *
@@ -1411,10 +1411,11 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    int gpu_want_w, gpu_want_h;     /* the size it is drawn at, when that is smaller than the picture */
 +    int gpu_stream_w, gpu_stream_h; /* the picture's own size: its shape decides the letterbox */
 +    unsigned long gpu_serial, gpu_slot_serial, gpu_drawn;
++    unsigned long tex_serial;       /* changes with `texture`, UI thread */
 +    GpuSlot gpu_slots[GPU_SLOTS];   /* stream thread, except the one named by gpu_busy */
 +    ID3D11VideoProcessorEnumerator *gpu_enumerator;
 +    ID3D11VideoProcessor *gpu_processor;
-+    ID3D11Texture2D *gpu_input_texture;   /* compared, not owned */
++    ID3D11Texture2D *gpu_input_texture;   /* the decoder's; a reference, so that its address stays its own */
 +    ID3D11VideoProcessorInputView *gpu_inputs[GPU_INPUTS];
 +    int gpu_in_w, gpu_in_h, gpu_out_w, gpu_out_h;
 +    ID3D11DeviceContext4 *gpu_context;
@@ -2317,6 +2318,9 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    inst->tex_w = w;
 +    inst->tex_h = h;
 +    inst->tex_format = format;
++#ifdef _WIN32
++    inst->tex_serial++;
++#endif
 +    if (format == SDL_PIXELFORMAT_ARGB8888) {
 +        SDL_SetTextureBlendMode(inst->texture, SDL_BLENDMODE_NONE);   /* a picture has no transparency */
 +    }
@@ -2350,7 +2354,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    } opened[GPU_SLOTS];
 +    ID3D11Fence *done, *taken;      /* the instance's, as the renderer's device sees them */
 +    ID3D11DeviceContext4 *context;
-+    SDL_Texture *target;            /* whose texture `target_d3d` is; compared, never dereferenced */
++    unsigned long target_serial;    /* which SDL texture `target_d3d` is inside: a new one can have the old one's address */
 +    ID3D11Texture2D *target_d3d;
 +    ID3D11Device *device;           /* not a reference: compared, to notice a renderer that was reset */
 +} GpuUi;
@@ -2382,7 +2386,10 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +            inst->gpu_inputs[i] = NULL;
 +        }
 +    }
-+    inst->gpu_input_texture = NULL;
++    if (inst->gpu_input_texture != NULL) {
++        ID3D11Texture2D_Release(inst->gpu_input_texture);
++        inst->gpu_input_texture = NULL;
++    }
 +}
 +
 +static void gpu_processor_release(SS4S_VideoInstance *inst) {
@@ -2648,6 +2655,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    const intptr_t slice = (intptr_t) frame->data[1];
 +    if (texture != inst->gpu_input_texture) {
 +        gpu_inputs_release(inst);
++        ID3D11Texture2D_AddRef(texture);
 +        inst->gpu_input_texture = texture;
 +    }
 +    if (slice < 0 || slice >= GPU_INPUTS) {
@@ -2769,9 +2777,9 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    what = "window texture";
 +    hr = E_FAIL;
 +    if (!ensure_texture(inst, slot->w, slot->h, SDL_PIXELFORMAT_ARGB8888)) { goto failed; }
-+    if (GpuUi.target != inst->texture || GpuUi.target_d3d == NULL) {
++    if (GpuUi.target_serial != inst->tex_serial || GpuUi.target_d3d == NULL) {
 +        if (GpuUi.target_d3d != NULL) { ID3D11Texture2D_Release(GpuUi.target_d3d); }
-+        GpuUi.target = inst->texture;
++        GpuUi.target_serial = inst->tex_serial;
 +        GpuUi.target_d3d = gpu_texture_inside(inst->renderer, device, inst->texture);
 +        D3D11_TEXTURE2D_DESC desc = {0};
 +        if (GpuUi.target_d3d != NULL) { ID3D11Texture2D_GetDesc(GpuUi.target_d3d, &desc); }
