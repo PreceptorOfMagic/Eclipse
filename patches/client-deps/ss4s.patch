@@ -1171,9 +1171,9 @@ index 0000000000000000000000000000000000000000..c9b2b760ecf9273fa2fb2f7abf57f9fa
 +    # with no usable video decoder. Make that a configure-time failure, not a runtime trap.
 +    pkg_check_modules(LIBAVCODEC REQUIRED libavcodec)
 +    pkg_check_modules(LIBAVUTIL REQUIRED libavutil)
-+    # D3D11VA returns NV12/P010 hardware frames.  The current host renderer owns an
-+    # SDL IYUV texture, so the Windows bridge downloads and normalizes those frames
-+    # with libswscale until direct D3D11 texture presentation is implemented.
++    # D3D11VA returns NV12/P010 hardware frames. They stay on the GPU where they can
++    # (ffmpegvid.c gpu_present()); where they cannot, they are downloaded and
++    # normalized with libswscale.
 +    pkg_check_modules(LIBSWSCALE REQUIRED libswscale)
 +else ()
 +    # Preserve the existing optional desktop module on non-Windows platforms. Linux can
@@ -1227,7 +1227,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df59719f89e80
 --- /dev/null
 +++ b/modules/ffmpeg/ffmpegvid.c
-@@ -0,0 +1,1881 @@
+@@ -0,0 +1,2343 @@
 +/*
 + * SS4S video module: FFmpeg decode + SDL presentation, for desktop platforms.
 + *
@@ -1281,6 +1281,8 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +#include <libavutil/hwcontext_d3d11va.h>
 +#include <libswscale/swscale.h>
 +
++#include <initguid.h>
++#include <d3d11.h>
 +#include <dxgi1_2.h>
 +
 +#define DIAGNOSTIC_DECODER_ENV "ECLIPSE_DIAGNOSTIC_VIDEO_DECODER"
@@ -1350,6 +1352,21 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +static SS4S_VideoCodec probe_windows_codecs(void);
 +#endif
 +
++#ifdef _WIN32
++#define GPU_SLOTS 3     /* one shown or being copied, one newest, one being written */
++#define GPU_INPUTS 64   /* surfaces in the decoder's array texture */
++
++/* One texture the decoder's device writes and the renderer's device reads. */
++typedef struct GpuSlot {
++    ID3D11Texture2D *texture;
++    IDXGIKeyedMutex *mutex;
++    ID3D11VideoProcessorOutputView *view;
++    HANDLE handle;
++    int w, h;
++    unsigned long serial;   /* changes with the texture; 0 = none */
++} GpuSlot;
++#endif
++
 +struct SS4S_VideoInstance {
 +    AVCodecContext *codec_ctx;
 +    AVPacket *packet;
@@ -1386,6 +1403,19 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    unsigned long hardware_frames, readbacks, i420_conversions;
 +    char adapter_description[384];
 +    unsigned int adapter_vendor, adapter_device;
++
++    /* Pictures that stay on the GPU (gpu_present()). Under `lock`: state, ready, busy, want, stream. */
++    int gpu_state;                  /* 0 = in use, -1 = not possible here: read back instead */
++    int gpu_ready, gpu_busy;        /* slot with the newest picture; slot the UI thread is copying; -1 = none */
++    int gpu_want_w, gpu_want_h;     /* the size it is drawn at, when that is smaller than the picture */
++    int gpu_stream_w, gpu_stream_h; /* the picture's own size: its shape decides the letterbox */
++    unsigned long gpu_serial, gpu_slot_serial, gpu_drawn;
++    GpuSlot gpu_slots[GPU_SLOTS];   /* stream thread, except the one named by gpu_busy */
++    ID3D11VideoProcessorEnumerator *gpu_enumerator;
++    ID3D11VideoProcessor *gpu_processor;
++    ID3D11Texture2D *gpu_input_texture;   /* compared, not owned */
++    ID3D11VideoProcessorInputView *gpu_inputs[GPU_INPUTS];
++    int gpu_in_w, gpu_in_h, gpu_out_w, gpu_out_h;
 +#endif
 +#ifdef LINUX_HWACCEL
 +    AVBufferRef *hw_device_ctx;
@@ -1778,6 +1808,12 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +}
 +#endif
 +
++#ifdef _WIN32
++static void gpu_open(SS4S_VideoInstance *inst);
++
++static void gpu_release(SS4S_VideoInstance *inst);
++#endif
++
 +static void instance_free(SS4S_VideoInstance *instance) {
 +    if (instance == NULL) {
 +        return;
@@ -1797,6 +1833,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    if (instance->download != NULL) { av_frame_free(&instance->download); }
 +    if (instance->i420 != NULL) { av_frame_free(&instance->i420); }
 +    if (instance->sws != NULL) { sws_freeContext(instance->sws); }
++    gpu_release(instance);   /* before the device they were made on */
 +    av_buffer_unref(&instance->hw_device_ctx);
 +#endif
 +#ifdef LINUX_HWACCEL
@@ -2203,6 +2240,9 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        instance_free(inst);
 +        return SS4S_VIDEO_OPEN_ERROR;
 +    }
++#ifdef _WIN32
++    gpu_open(inst);
++#endif
 +    SDL_LockMutex(proxy->lock);
 +    proxy->instance = inst;
 +    SDL_UnlockMutex(proxy->lock);
@@ -2253,6 +2293,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        SDL_SetHint("SDL_RENDER_OPENGL_NV12_RG_SHADER", "1");
 +    }
 +    inst->texture = SDL_CreateTexture(inst->renderer, format,
++                                      format == SDL_PIXELFORMAT_ARGB8888 ? SDL_TEXTUREACCESS_TARGET :
 +                                      format == SDL_PIXELFORMAT_NV12 ? SDL_TEXTUREACCESS_STATIC :
 +                                                                       SDL_TEXTUREACCESS_STREAMING, w, h);
 +    if (inst->texture == NULL) {
@@ -2262,8 +2303,382 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    inst->tex_w = w;
 +    inst->tex_h = h;
 +    inst->tex_format = format;
++    if (format == SDL_PIXELFORMAT_ARGB8888) {
++        SDL_SetTextureBlendMode(inst->texture, SDL_BLENDMODE_NONE);   /* a picture has no transparency */
++    }
 +    return true;
 +}
++
++#ifdef _WIN32
++/* ------------------------------------------------------------------------------------------------
++ * A DECODED PICTURE THAT NEVER LEAVES THE GPU.
++ *
++ * Reading each picture back, converting it on the CPU and uploading it again took 57-63 ms at 3840x2160 on an HD
++ * Graphics 4600 and 30 ms on an RTX 2060 SUPER (2026-12-28), on the thread that receives the stream: 16 and 30 fps of
++ * 60. Instead the decoder's device converts it with the video processor (NV12/P010 to BGRA, scaled down when the window
++ * is smaller) into one of three textures it shares with the renderer's device, and the UI thread copies the newest into
++ * an SDL texture. A keyed mutex orders the two devices on the GPU; neither thread waits for a picture to be finished.
++ *
++ * Needs SDL's direct3d11 renderer on the same adapter. Anything missing or failing: gpu_state = -1, and the pictures
++ * are read back as before.
++ * ---------------------------------------------------------------------------------------------- */
++
++#define GPU_COPY_ENV "ECLIPSE_VIDEO_COPY"
++
++/* UI thread only: the shared textures as the renderer's device sees them, and the texture inside the SDL one. */
++static struct {
++    unsigned long instance_serial;
++    struct {
++        unsigned long serial;
++        ID3D11Texture2D *texture;
++        IDXGIKeyedMutex *mutex;
++    } opened[GPU_SLOTS];
++    SDL_Texture *target;            /* whose texture `target_d3d` is; compared, never dereferenced */
++    ID3D11Texture2D *target_d3d;
++    ID3D11Device *device;           /* not a reference: compared, to notice a renderer that was reset */
++} GpuUi;
++
++static unsigned long GpuSerial;     /* under the proxy's lock or an instance's; only has to differ */
++
++static void gpu_ui_release(void) {
++    for (int i = 0; i < GPU_SLOTS; i++) {
++        if (GpuUi.opened[i].mutex != NULL) { IDXGIKeyedMutex_Release(GpuUi.opened[i].mutex); }
++        if (GpuUi.opened[i].texture != NULL) { ID3D11Texture2D_Release(GpuUi.opened[i].texture); }
++    }
++    if (GpuUi.target_d3d != NULL) { ID3D11Texture2D_Release(GpuUi.target_d3d); }
++    memset(&GpuUi, 0, sizeof(GpuUi));
++}
++
++/* Stream thread (or the last owner). */
++static void gpu_slot_release(GpuSlot *slot) {
++    if (slot->view != NULL) { ID3D11VideoProcessorOutputView_Release(slot->view); }
++    if (slot->mutex != NULL) { IDXGIKeyedMutex_Release(slot->mutex); }
++    if (slot->texture != NULL) { ID3D11Texture2D_Release(slot->texture); }
++    memset(slot, 0, sizeof(*slot));
++}
++
++static void gpu_inputs_release(SS4S_VideoInstance *inst) {
++    for (int i = 0; i < GPU_INPUTS; i++) {
++        if (inst->gpu_inputs[i] != NULL) {
++            ID3D11VideoProcessorInputView_Release(inst->gpu_inputs[i]);
++            inst->gpu_inputs[i] = NULL;
++        }
++    }
++    inst->gpu_input_texture = NULL;
++}
++
++static void gpu_processor_release(SS4S_VideoInstance *inst) {
++    /* The views belong to the enumerator they were made with. */
++    gpu_inputs_release(inst);
++    for (int i = 0; i < GPU_SLOTS; i++) {
++        if (inst->gpu_slots[i].view != NULL) {
++            ID3D11VideoProcessorOutputView_Release(inst->gpu_slots[i].view);
++            inst->gpu_slots[i].view = NULL;
++        }
++    }
++    if (inst->gpu_processor != NULL) {
++        ID3D11VideoProcessor_Release(inst->gpu_processor);
++        inst->gpu_processor = NULL;
++    }
++    if (inst->gpu_enumerator != NULL) {
++        ID3D11VideoProcessorEnumerator_Release(inst->gpu_enumerator);
++        inst->gpu_enumerator = NULL;
++    }
++}
++
++static void gpu_release(SS4S_VideoInstance *inst) {
++    gpu_processor_release(inst);
++    for (int i = 0; i < GPU_SLOTS; i++) {
++        gpu_slot_release(&inst->gpu_slots[i]);
++    }
++}
++
++static void gpu_give_up(SS4S_VideoInstance *inst, const char *what, HRESULT hr) {
++    SDL_LockMutex(inst->lock);
++    const bool first = inst->gpu_state >= 0;
++    inst->gpu_state = -1;
++    inst->gpu_ready = -1;
++    SDL_UnlockMutex(inst->lock);
++    if (first) {
++        LibContext->Log(SS4S_LogLevelWarn, "FFmpeg",
++                        "Pictures cannot stay on the GPU (%s: 0x%08lx): they are copied through memory", what,
++                        (unsigned long) hr);
++    }
++}
++
++/* Whether the renderer can take them at all. Stream thread, from Open(). */
++static void gpu_open(SS4S_VideoInstance *inst) {
++    SDL_RendererInfo info;
++    const char *copy = SDL_getenv(GPU_COPY_ENV);
++    inst->gpu_ready = inst->gpu_busy = -1;
++    inst->gpu_serial = ++GpuSerial;
++    if (!inst->use_d3d11va || (copy != NULL && strcmp(copy, "1") == 0)) {
++        inst->gpu_state = -1;
++        LibContext->Log(SS4S_LogLevelInfo, "FFmpeg", "Pictures are copied through memory (%s)",
++                        inst->use_d3d11va ? "asked for by " GPU_COPY_ENV : "software decoder");
++    } else if (SDL_GetRendererInfo(inst->renderer, &info) != 0 || strcmp(info.name, "direct3d11") != 0) {
++        inst->gpu_state = -1;
++        LibContext->Log(SS4S_LogLevelWarn, "FFmpeg", "Pictures are copied through memory: the window is drawn by %s",
++                        info.name != NULL ? info.name : "?");
++    }
++}
++
++static bool gpu_processor_ready(SS4S_VideoInstance *inst, const AVD3D11VADeviceContext *d3d, const AVFrame *frame,
++                                int out_w, int out_h) {
++    if (inst->gpu_processor != NULL && inst->gpu_in_w == frame->width && inst->gpu_in_h == frame->height &&
++        inst->gpu_out_w == out_w && inst->gpu_out_h == out_h) {
++        return true;
++    }
++    gpu_processor_release(inst);
++    const D3D11_VIDEO_PROCESSOR_CONTENT_DESC content = {
++        .InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
++        .InputFrameRate = {60, 1}, .InputWidth = (UINT) frame->width, .InputHeight = (UINT) frame->height,
++        .OutputFrameRate = {60, 1}, .OutputWidth = (UINT) out_w, .OutputHeight = (UINT) out_h,
++        .Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
++    };
++    HRESULT hr = ID3D11VideoDevice_CreateVideoProcessorEnumerator(d3d->video_device, &content, &inst->gpu_enumerator);
++    if (FAILED(hr)) {
++        gpu_give_up(inst, "video processor list", hr);
++        return false;
++    }
++    hr = ID3D11VideoDevice_CreateVideoProcessor(d3d->video_device, inst->gpu_enumerator, 0, &inst->gpu_processor);
++    if (FAILED(hr)) {
++        gpu_give_up(inst, "video processor", hr);
++        return false;
++    }
++    /* The same reading of the stream as the copied path: BT.709, and what the decoder says about its range. Output:
++     * full range RGB. No "enhancements" by the driver. */
++    const D3D11_VIDEO_PROCESSOR_COLOR_SPACE in = {
++        .YCbCr_Matrix = 1, .Nominal_Range = frame->color_range == AVCOL_RANGE_JPEG ? 2 : 1,
++    };
++    const D3D11_VIDEO_PROCESSOR_COLOR_SPACE out = {.RGB_Range = 0, .YCbCr_Matrix = 1, .Nominal_Range = 2};
++    const RECT source = {0, 0, frame->width, frame->height}, dest = {0, 0, out_w, out_h};
++    ID3D11VideoContext *vc = d3d->video_context;
++    ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(vc, inst->gpu_processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
++    ID3D11VideoContext_VideoProcessorSetStreamAutoProcessingMode(vc, inst->gpu_processor, 0, FALSE);
++    ID3D11VideoContext_VideoProcessorSetStreamColorSpace(vc, inst->gpu_processor, 0, &in);
++    ID3D11VideoContext_VideoProcessorSetOutputColorSpace(vc, inst->gpu_processor, &out);
++    ID3D11VideoContext_VideoProcessorSetStreamSourceRect(vc, inst->gpu_processor, 0, TRUE, &source);
++    ID3D11VideoContext_VideoProcessorSetStreamDestRect(vc, inst->gpu_processor, 0, TRUE, &dest);
++    ID3D11VideoContext_VideoProcessorSetOutputTargetRect(vc, inst->gpu_processor, TRUE, &dest);
++    inst->gpu_in_w = frame->width;
++    inst->gpu_in_h = frame->height;
++    inst->gpu_out_w = out_w;
++    inst->gpu_out_h = out_h;
++    return true;
++}
++
++static bool gpu_slot_ready(SS4S_VideoInstance *inst, const AVD3D11VADeviceContext *d3d, GpuSlot *slot, int w, int h) {
++    HRESULT hr;
++    if (slot->texture == NULL || slot->w != w || slot->h != h) {
++        gpu_slot_release(slot);
++        const D3D11_TEXTURE2D_DESC desc = {
++            .Width = (UINT) w, .Height = (UINT) h, .MipLevels = 1, .ArraySize = 1,
++            .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT,
++            .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
++            .MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
++        };
++        IDXGIResource *resource = NULL;
++        hr = ID3D11Device_CreateTexture2D(d3d->device, &desc, NULL, &slot->texture);
++        if (SUCCEEDED(hr)) {
++            hr = ID3D11Texture2D_QueryInterface(slot->texture, &IID_IDXGIKeyedMutex, (void **) &slot->mutex);
++        }
++        if (SUCCEEDED(hr)) {
++            hr = ID3D11Texture2D_QueryInterface(slot->texture, &IID_IDXGIResource, (void **) &resource);
++        }
++        if (SUCCEEDED(hr)) {
++            hr = IDXGIResource_GetSharedHandle(resource, &slot->handle);
++        }
++        if (resource != NULL) { IDXGIResource_Release(resource); }
++        if (FAILED(hr)) {
++            gpu_slot_release(slot);
++            gpu_give_up(inst, "shared texture", hr);
++            return false;
++        }
++        slot->w = w;
++        slot->h = h;
++        slot->serial = ++inst->gpu_slot_serial;
++    }
++    if (slot->view == NULL) {
++        const D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC desc = {.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D};
++        hr = ID3D11VideoDevice_CreateVideoProcessorOutputView(d3d->video_device, (ID3D11Resource *) slot->texture,
++                                                              inst->gpu_enumerator, &desc, &slot->view);
++        if (FAILED(hr)) {
++            gpu_give_up(inst, "output view", hr);
++            return false;
++        }
++    }
++    return true;
++}
++
++/* Stream thread. true = the picture is on its way to the UI thread and `frame` is no longer needed. */
++static bool gpu_present(SS4S_VideoInstance *inst, const AVFrame *frame) {
++    AVD3D11VADeviceContext *d3d = d3d11va_device_context(inst->hw_device_ctx);
++    SDL_LockMutex(inst->lock);
++    const bool usable = inst->gpu_state >= 0;
++    int out_w = inst->gpu_want_w, out_h = inst->gpu_want_h, index = -1;
++    for (int i = 0; i < GPU_SLOTS && index < 0; i++) {
++        /* Not the newest, which may be about to be taken, and not the one being copied. */
++        index = i != inst->gpu_ready && i != inst->gpu_busy ? i : -1;
++    }
++    SDL_UnlockMutex(inst->lock);
++    if (!usable || d3d == NULL || index < 0 || frame->format != AV_PIX_FMT_D3D11 || frame->data[0] == NULL) {
++        return false;
++    }
++    /* Only ever smaller than the picture: enlarging is the renderer's, as before. */
++    if (out_w <= 0 || out_h <= 0 || out_w >= frame->width || out_h >= frame->height) {
++        out_w = frame->width;
++        out_h = frame->height;
++    }
++    GpuSlot *slot = &inst->gpu_slots[index];
++    if (!gpu_processor_ready(inst, d3d, frame, out_w, out_h) || !gpu_slot_ready(inst, d3d, slot, out_w, out_h)) {
++        return false;
++    }
++    ID3D11Texture2D *texture = (ID3D11Texture2D *) frame->data[0];
++    const intptr_t slice = (intptr_t) frame->data[1];
++    if (texture != inst->gpu_input_texture) {
++        gpu_inputs_release(inst);
++        inst->gpu_input_texture = texture;
++    }
++    if (slice < 0 || slice >= GPU_INPUTS) {
++        gpu_give_up(inst, "decoder surface number", (HRESULT) slice);
++        return false;
++    }
++    HRESULT hr;
++    if (inst->gpu_inputs[slice] == NULL) {
++        const D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC desc = {
++            .ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = 0, .ArraySlice = (UINT) slice},
++        };
++        hr = ID3D11VideoDevice_CreateVideoProcessorInputView(d3d->video_device, (ID3D11Resource *) texture,
++                                                             inst->gpu_enumerator, &desc, &inst->gpu_inputs[slice]);
++        if (FAILED(hr)) {
++            gpu_give_up(inst, "input view", hr);
++            return false;
++        }
++    }
++    hr = IDXGIKeyedMutex_AcquireSync(slot->mutex, 0, 100);
++    if (hr != S_OK) {
++        gpu_give_up(inst, "shared texture is held", hr);
++        return false;
++    }
++    const D3D11_VIDEO_PROCESSOR_STREAM stream = {.Enable = TRUE, .pInputSurface = inst->gpu_inputs[slice]};
++    hr = ID3D11VideoContext_VideoProcessorBlt(d3d->video_context, inst->gpu_processor, slot->view, 0, 1, &stream);
++    IDXGIKeyedMutex_ReleaseSync(slot->mutex, 0);   /* also submits the work */
++    if (FAILED(hr)) {
++        gpu_give_up(inst, "conversion", hr);
++        return false;
++    }
++    SDL_LockMutex(inst->lock);
++    const bool first = !inst->hardware_confirmed;
++    inst->hardware_confirmed = true;
++    inst->hardware_frames++;
++    inst->decoded++;
++    inst->gpu_ready = index;
++    inst->gpu_stream_w = frame->width;
++    inst->gpu_stream_h = frame->height;
++    inst->has_new = true;
++    SDL_UnlockMutex(inst->lock);
++    if (first) {
++        LibContext->Log(SS4S_LogLevelInfo, "FFmpeg",
++                        "D3D11VA ACTIVE: GPU decode confirmed on \"%s\" (vendor=0x%04x device=0x%04x); pictures stay on "
++                        "the GPU, %dx%d drawn as %dx%d", inst->adapter_description, inst->adapter_vendor,
++                        inst->adapter_device, frame->width, frame->height, out_w, out_h);
++    }
++    return true;
++}
++
++/* The D3D11 texture inside an SDL render-target texture. SDL 2 has no call for it, but its renderer binds it when it
++ * draws there, and the device it hands out can be asked what is bound. */
++static ID3D11Texture2D *gpu_texture_inside(SDL_Renderer *renderer, ID3D11Device *device, SDL_Texture *texture) {
++    ID3D11DeviceContext *context = NULL;
++    ID3D11RenderTargetView *view = NULL;
++    ID3D11Resource *resource = NULL;
++    ID3D11Texture2D *result = NULL;
++    SDL_Texture *before = SDL_GetRenderTarget(renderer);
++    if (SDL_SetRenderTarget(renderer, texture) != 0) {
++        return NULL;
++    }
++    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
++    SDL_RenderFillRect(renderer, NULL);   /* a clear would not bind it */
++    SDL_RenderFlush(renderer);
++    ID3D11Device_GetImmediateContext(device, &context);
++    ID3D11DeviceContext_OMGetRenderTargets(context, 1, &view, NULL);
++    if (view != NULL) {
++        ID3D11RenderTargetView_GetResource(view, &resource);
++        ID3D11RenderTargetView_Release(view);
++    }
++    if (resource != NULL) {
++        ID3D11Resource_QueryInterface(resource, &IID_ID3D11Texture2D, (void **) &result);
++        ID3D11Resource_Release(resource);
++    }
++    ID3D11DeviceContext_Release(context);
++    SDL_SetRenderTarget(renderer, before);
++    return result;
++}
++
++/* UI thread, proxy lock held: the newest shared picture into inst->texture. */
++static void gpu_take(SS4S_VideoInstance *inst, int index) {
++    const GpuSlot *slot = &inst->gpu_slots[index];   /* the stream thread leaves gpu_busy alone */
++    ID3D11Device *device = SDL_RenderGetD3D11Device(inst->renderer);   /* a reference */
++    HRESULT hr = E_FAIL;
++    const char *what = "renderer device";
++    if (device == NULL) {
++        goto failed;
++    }
++    if (GpuUi.device != device || GpuUi.instance_serial != inst->gpu_serial) {
++        gpu_ui_release();
++        GpuUi.device = device;
++        GpuUi.instance_serial = inst->gpu_serial;
++    }
++    what = "opening the shared texture";
++    if (GpuUi.opened[index].serial != slot->serial) {
++        if (GpuUi.opened[index].mutex != NULL) { IDXGIKeyedMutex_Release(GpuUi.opened[index].mutex); }
++        if (GpuUi.opened[index].texture != NULL) { ID3D11Texture2D_Release(GpuUi.opened[index].texture); }
++        memset(&GpuUi.opened[index], 0, sizeof(GpuUi.opened[index]));
++        hr = ID3D11Device_OpenSharedResource(device, slot->handle, &IID_ID3D11Texture2D,
++                                             (void **) &GpuUi.opened[index].texture);
++        if (FAILED(hr)) { goto failed; }
++        hr = ID3D11Texture2D_QueryInterface(GpuUi.opened[index].texture, &IID_IDXGIKeyedMutex,
++                                            (void **) &GpuUi.opened[index].mutex);
++        if (FAILED(hr)) { goto failed; }
++        GpuUi.opened[index].serial = slot->serial;
++    }
++    what = "window texture";
++    hr = E_FAIL;
++    if (!ensure_texture(inst, slot->w, slot->h, SDL_PIXELFORMAT_ARGB8888)) { goto failed; }
++    if (GpuUi.target != inst->texture || GpuUi.target_d3d == NULL) {
++        if (GpuUi.target_d3d != NULL) { ID3D11Texture2D_Release(GpuUi.target_d3d); }
++        GpuUi.target = inst->texture;
++        GpuUi.target_d3d = gpu_texture_inside(inst->renderer, device, inst->texture);
++        D3D11_TEXTURE2D_DESC desc = {0};
++        if (GpuUi.target_d3d != NULL) { ID3D11Texture2D_GetDesc(GpuUi.target_d3d, &desc); }
++        /* It must be the one asked for, or the copy would go over something else of the window's. */
++        if (desc.Width != (UINT) slot->w || desc.Height != (UINT) slot->h || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
++            goto failed;
++        }
++    }
++    what = "waiting for the shared texture";
++    hr = IDXGIKeyedMutex_AcquireSync(GpuUi.opened[index].mutex, 0, 100);
++    if (hr != S_OK) { goto failed; }
++    ID3D11DeviceContext *context = NULL;
++    SDL_RenderFlush(inst->renderer);
++    ID3D11Device_GetImmediateContext(device, &context);
++    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *) GpuUi.target_d3d,
++                                     (ID3D11Resource *) GpuUi.opened[index].texture);
++    ID3D11DeviceContext_Release(context);
++    IDXGIKeyedMutex_ReleaseSync(GpuUi.opened[index].mutex, 0);
++    inst->pic_w = slot->w;
++    inst->pic_h = slot->h;
++    inst->gpu_drawn++;
++    ID3D11Device_Release(device);
++    return;
++failed:
++    if (device != NULL) { ID3D11Device_Release(device); }
++    gpu_ui_release();
++    gpu_give_up(inst, what, hr);
++}
++#endif
++
 +
 +#ifdef LINUX_DMABUF
 +#define DMABUF_DRM_FORMAT_R8 0x20203852u            /* fourcc 'R','8',' ',' ' (drm_fourcc.h) */
@@ -2525,6 +2940,9 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +
 +    SS4S_VideoInstance *inst = proxy->instance;
 +    if (inst == NULL) {
++#ifdef _WIN32
++        gpu_ui_release();
++#endif
 +        SDL_UnlockMutex(proxy->lock);
 +        return false;
 +    }
@@ -2546,7 +2964,17 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +#ifdef LINUX_DMABUF
 +    AVFrame *gpu_frame = NULL;
 +#endif
++#ifdef _WIN32
++    int gpu_index = -1;
++#endif
 +    SDL_LockMutex(inst->lock);
++#ifdef _WIN32
++    if (inst->has_new && inst->gpu_ready >= 0) {
++        /* Claimed under the lock, copied after it: the stream thread never waits for this one. */
++        gpu_index = inst->gpu_busy = inst->gpu_ready;
++        inst->has_new = false;
++    }
++#endif
 +#ifdef LINUX_DMABUF
 +    if (inst->has_new && inst->shared->format == AV_PIX_FMT_VAAPI) {
 +        /* Taken out under the lock, imported after it: Feed() on the receive thread never waits for GL. */
@@ -2604,6 +3032,14 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    hardware_frames_snapshot = inst->hardware_frames;
 +#endif
 +    SDL_UnlockMutex(inst->lock);
++#ifdef _WIN32
++    if (gpu_index >= 0) {
++        gpu_take(inst, gpu_index);
++        SDL_LockMutex(inst->lock);
++        inst->gpu_busy = -1;
++        SDL_UnlockMutex(inst->lock);
++    }
++#endif
 +#ifdef LINUX_DMABUF
 +    if (gpu_frame != NULL) {
 +        host_import_dmabuf(inst, gpu_frame);
@@ -2621,14 +3057,15 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    if (++inst->drawn % 600 == 1) {
 +#ifdef _WIN32
 +        LibContext->Log(SS4S_LogLevelInfo, "FFmpeg",
-+                        "path=%s fed=%lu decoded=%lu hw_frames=%lu readbacks=%lu "
++                        "path=%s present=%s fed=%lu decoded=%lu hw_frames=%lu on_gpu=%lu readbacks=%lu "
 +                        "i420_conversions=%lu corrupt=%lu last=0x%x/0x%x "
 +                        "drawn=%lu tex=%dx%d meanY=%d",
 +                        inst->use_d3d11va ?
 +                                (hardware_confirmed_snapshot ? "d3d11va-active" :
 +                                                               "d3d11va-pending") :
 +                                "software-diagnostic",
-+                        fed_snapshot, decoded_snapshot, hardware_frames_snapshot,
++                        inst->tex_format == SDL_PIXELFORMAT_ARGB8888 ? "gpu" : "copy",
++                        fed_snapshot, decoded_snapshot, hardware_frames_snapshot, inst->gpu_drawn,
 +                        readbacks_snapshot, i420_conversions_snapshot, corrupt_frames_snapshot,
 +                        last_corrupt_frame_flags_snapshot, last_decode_error_flags_snapshot,
 +                        inst->drawn, inst->tex_w, inst->tex_h, inst->mean_luma);
@@ -2679,14 +3116,30 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        }
 +    }
 +    SDL_Rect dst;
-+    const int scaled_h = src.h * box.w / src.w;
++    /* The picture's own shape: one already scaled on the GPU has rounded it. */
++    int shape_w = src.w, shape_h = src.h;
++#ifdef _WIN32
++    if (inst->tex_format == SDL_PIXELFORMAT_ARGB8888) {
++        SDL_LockMutex(inst->lock);
++        shape_w = inst->gpu_stream_w;
++        shape_h = inst->gpu_stream_h;
++        SDL_UnlockMutex(inst->lock);
++    }
++#endif
++    const int scaled_h = shape_h * box.w / shape_w;
 +    if (scaled_h <= box.h) {
 +        dst.w = box.w;
 +        dst.h = scaled_h;
 +    } else {
-+        dst.w = src.w * box.h / src.h;
++        dst.w = shape_w * box.h / shape_h;
 +        dst.h = box.h;
 +    }
++#ifdef _WIN32
++    SDL_LockMutex(inst->lock);
++    inst->gpu_want_w = dst.w;
++    inst->gpu_want_h = dst.h;
++    SDL_UnlockMutex(inst->lock);
++#endif
 +    dst.x = box.x + (box.w - dst.w) / 2;
 +    dst.y = box.y + (box.h - dst.h) / 2;
 +
@@ -2905,6 +3358,14 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        /* Hand the frame over by reference, not by copy: move_ref leaves `frame` clean for
 +         * the next receive and the app's thread reads the buffer the decoder already owns. */
 +#ifdef _WIN32
++        if (gpu_present(instance, instance->frame)) {
++            av_frame_unref(instance->frame);
++            if (stats_open) {
++                LibContext->VideoStats.EndFrame(instance->player, stats_begin);
++                stats_open = false;
++            }
++            continue;
++        }
 +        AVFrame *presented = normalize_windows_frame(instance, instance->frame);
 +        if (presented == NULL) {
 +            av_frame_unref(instance->frame);
@@ -2915,6 +3376,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        av_frame_unref(instance->shared);
 +        int ref_err = av_frame_ref(instance->shared, presented);
 +        if (ref_err >= 0) {
++            instance->gpu_ready = -1;   /* this one is newer than any left on the GPU */
 +            instance->has_new = true;
 +            instance->decoded++;
 +        }

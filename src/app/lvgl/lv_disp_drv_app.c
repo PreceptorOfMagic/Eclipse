@@ -13,7 +13,18 @@ lv_disp_drv_t *lv_app_disp_drv_create(SDL_Window *window, int dpi) {
     SDL_GetWindowSize(window, &width, &height);
     LV_ASSERT(width > 0 && height > 0);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+#if defined(_WIN32)
+    /* The decoded picture can only stay on the GPU with this one (ss4s ffmpegvid.c gpu_present()); SDL's own choice on
+     * Windows is direct3d 9. Default priority: SDL_RENDER_DRIVER in the environment still wins. */
+    SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "direct3d11", SDL_HINT_DEFAULT);
+#endif
     SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+#if defined(_WIN32)
+    if (renderer == NULL) {
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "");
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+    }
+#endif
     lv_disp_draw_buf_t *draw_buf = lv_mem_alloc(sizeof(lv_disp_draw_buf_t));
     SDL_Texture *texture = lv_draw_sdl_create_screen_texture(renderer, width, height);
     lv_disp_draw_buf_init(draw_buf, texture, NULL, width * height);
