@@ -3288,10 +3288,11 @@ static void refresh_monitor(coop_dialog_t *dlg) {
         if (show) {
             lv_obj_clear_flag(dlg->monitor_row, LV_OBJ_FLAG_HIDDEN);
         } else {
+            /* Hidden first: moving the focus on comes back here (monitor_focus_cb), and must find nothing left to do. */
+            lv_obj_add_flag(dlg->monitor_row, LV_OBJ_FLAG_HIDDEN);
             if (section_has_focus(dlg->monitor_row)) {
                 lv_group_focus_next(lv_obj_get_group(dlg->monitor_row));
             }
-            lv_obj_add_flag(dlg->monitor_row, LV_OBJ_FLAG_HIDDEN);
         }
     }
     const char *choice = dlg->monitor_off ? locstr("Yes") : locstr("No");
