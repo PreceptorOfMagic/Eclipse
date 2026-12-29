@@ -52,9 +52,9 @@ void app_launch_set_local_pane(bool active, bool vertical, bool local_first);
  * co-op codec, so the co-op secondary (a separate process spawned after this) streams its pane the same way.
  */
 void app_launch_choose_host_monitor(bool chose_off);
-/** This launch keeps every host's monitor on, whatever host_monitor_mode says: every CO-OP launch (user,
- *  2026-11-04 -- co-op offers no monitor-off). Same environment value, so the co-op secondary's pane follows. */
-void app_launch_keep_host_monitors_on(void);
+/** The same for every CO-OP launch, from its own setting and last choice (coop_monitor_mode, coop_monitor_off).
+ *  Same environment value, so the co-op secondary's pane follows. */
+void app_launch_coop_host_monitors(void);
 /** The answer for this launch; session_worker.c sends it only to a host that offers it (UmbraCaps bit 4). */
 bool app_launch_host_monitor_off(void);
 /** CHOOSE mode: does a launch offer the second, monitor-off start button? */

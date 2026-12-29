@@ -245,6 +245,8 @@ void settings_initialize(app_settings_t *config, char *conf_dir) {
     set_string(&config->coop_primary_uuid, "");
     set_string(&config->coop_secondary_uuid, "");
     config->coop_apps_linked = true;
+    config->coop_monitor_mode = HOST_MONITOR_CHOOSE;
+    config->coop_monitor_off = false;
     set_string(&config->coop_primary_app, "");
     set_string(&config->coop_secondary_app, "");
     config->coop_open_primary_id = 0;
@@ -424,6 +426,8 @@ bool settings_save(app_settings_t *config) {
     ini_write_string(fp, "coop_primary_uuid", config->coop_primary_uuid);
     ini_write_string(fp, "coop_secondary_uuid", config->coop_secondary_uuid);
     ini_write_bool(fp, "coop_apps_linked", config->coop_apps_linked);
+    ini_write_int(fp, "coop_monitor_mode", config->coop_monitor_mode);
+    ini_write_bool(fp, "coop_monitor_off", config->coop_monitor_off);
     ini_write_string(fp, "coop_primary_app", config->coop_primary_app);
     ini_write_string(fp, "coop_secondary_app", config->coop_secondary_app);
     ini_write_int(fp, "coop_open_primary_id", config->coop_open_primary_id);
@@ -1001,6 +1005,11 @@ static int settings_parse(app_settings_t *config, const char *section, const cha
         set_string(&config->coop_secondary_uuid, value);
     } else if (INI_NAME_MATCH("coop_apps_linked")) {
         config->coop_apps_linked = INI_IS_TRUE(value);
+    } else if (INI_NAME_MATCH("coop_monitor_mode")) {
+        const int mode = atoi(value);
+        config->coop_monitor_mode = mode >= HOST_MONITOR_CHOOSE && mode <= HOST_MONITOR_ON ? mode : HOST_MONITOR_CHOOSE;
+    } else if (INI_NAME_MATCH("coop_monitor_off")) {
+        config->coop_monitor_off = INI_IS_TRUE(value);
     } else if (INI_NAME_MATCH("coop_primary_app")) {
         set_string(&config->coop_primary_app, value);
     } else if (INI_NAME_MATCH("coop_secondary_app")) {

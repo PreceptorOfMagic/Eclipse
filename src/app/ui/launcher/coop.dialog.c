@@ -217,6 +217,19 @@ typedef struct coop_dialog_t {
         apploader_list_t *list;
         bool failed;
     } apps[2];
+    /* Host monitor off (app_settings.h coop_monitor_mode): there while the setting is "choose" and one of the two PCs
+     * can do it. monitor_cursor: 0 = the choice, 1 = "Set as default". */
+    lv_obj_t *monitor_row;
+    lv_obj_t *monitor_card[2];
+    lv_obj_t *monitor_text[2];
+    /** Says where the setting is, after "Set as default" took the row away. */
+    lv_obj_t *monitor_note;
+    int monitor_cursor;
+    bool monitor_focused;
+    bool monitor_off;
+    /** wake_sections_hidden() is in force. */
+    bool sections_hidden;
+
     /** The open picker, NULL when closed, and whose app it chooses: a machine, or -1 for both. */
     lv_obj_t *picker;
     int picker_machine;
@@ -246,8 +259,7 @@ typedef struct coop_dialog_t {
     struct coop_app_resolution_t *app_resolution;
     /** A PC is busy with another app and the user is being asked / the quit is in flight. */
     struct coop_busy_t *busy;
-    /** Start buttons at the front of the action row: always 1 ("Start co-op") since co-op stopped offering a
-     *  monitors-off start (user, 2026-11-04). Every enable/disable covers them all. */
+    /** Start buttons at the front of the action row: always 1 ("Start co-op"). Every enable/disable covers them all. */
     uint16_t start_btns;
     /** THIS PC'S SIDE RUNS LOCALLY (app_launch.h, app_launch_local_pane): which of wake_primary (0) /
      *  wake_secondary (1) is this PC, or -1 for an ordinary two-stream session. Decided by launch_session at
@@ -264,6 +276,7 @@ static void refresh_roles(coop_dialog_t *dlg);
 static void refresh_pcs(coop_dialog_t *dlg);
 static void refresh_mode_banner(coop_dialog_t *dlg);
 static void refresh_apps(coop_dialog_t *dlg);
+static void refresh_monitor(coop_dialog_t *dlg);
 static void apps_load(coop_dialog_t *dlg, int machine);
 static void apps_unload(coop_dialog_t *dlg, int machine);
 static void picker_deleted_cb(lv_event_t *e);
@@ -908,6 +921,7 @@ static void rescan_timer_cb(lv_timer_t *timer) {
     if (pi_changed || sdl_now != sdl_before) {
         rescan_pads(dlg);
     }
+    refresh_monitor(dlg);       /* a PC that was asleep has answered: now it is known whether it can do it */
     /* The mouse and keyboard rows name the devices in use; the keyboard is only known once a key
      * is pressed (platform/input_names.h), so re-read the names while the dialog is open. */
     if (tick % 8 == 4) {
@@ -1090,6 +1104,7 @@ static void cycle_pc(coop_dialog_t *dlg, int side) {
     refresh_pads(dlg);
     refresh_roles(dlg);
     refresh_apps(dlg);
+    refresh_monitor(dlg);
     refresh_mode_banner(dlg);
 }
 
@@ -1584,6 +1599,8 @@ static void wake_sections_hidden(coop_dialog_t *dlg, bool hidden) {
             lv_obj_clear_flag(rows[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
+    dlg->sections_hidden = hidden;
+    refresh_monitor(dlg);
 }
 
 /* ---- A PC busy with another app (issue #33) ------------------------------------------ */
@@ -2207,6 +2224,7 @@ static void remember_session(const coop_dialog_t *dlg, const uuidstr_t *primary,
     c->coop_apps_linked = dlg->apps_linked;
     settings_set_string(&c->coop_primary_app, dlg->app_choice[dlg->primary_machine]);
     settings_set_string(&c->coop_secondary_app, dlg->app_choice[1 - dlg->primary_machine]);
+    c->coop_monitor_off = dlg->monitor_off;
 }
 
 static void launch_session(coop_dialog_t *dlg) {
@@ -2343,12 +2361,9 @@ static void start_stream(app_t *global, const uuidstr_t *primary, const uuidstr_
                          int primary_app_id, int secondary_app_id, int orientation,
                          const coop_stream_plan_t *plan) {
     /* Every co-op launch (dialog, wake, busy-quit and relaunch paths) comes through here, before either
-     * stream is armed: both panes read it (the secondary through the environment).
-     * CO-OP NEVER ASKS A HOST TO SWITCH ITS MONITOR OFF, whatever host_monitor_mode says (user, 2026-11-04):
-     * a co-op pane's virtual display already takes the host's real monitor out of use on Umbra's default
-     * layout, so the old "Start, monitors off" button added nothing -- and where this PC is a host it
-     * blanked the screen the session is played on. Normal streams keep the setting (apps.controller.c). */
-    app_launch_keep_host_monitors_on();
+     * stream is armed: both panes read it (the secondary through the environment). Never sent to this PC, whose
+     * screen the session is played on (session_worker.c). */
+    app_launch_coop_host_monitors();
     /* Two streams: not a session with this PC's side run locally, whatever the last launch was. */
     app_launch_set_local_pane(false, false, false);
     /* ARM THE MODE ON DISK. The orientation is not just a number the session carries:
@@ -2455,7 +2470,7 @@ static void start_stream(app_t *global, const uuidstr_t *primary, const uuidstr_
  */
 static void start_local_pane_stream(app_t *global, const uuidstr_t *remote, int remote_app_id, int orientation,
                                     bool local_first) {
-    app_launch_keep_host_monitors_on();
+    app_launch_coop_host_monitors();
     /* NOT a two-stream session: nothing is spliced and no second process is started. Everything that would
      * arm one is put to "off" here, as an ordinary launch does (apps.controller.c), rather than left as the
      * previous launch had it. session.c disarms the mode switches for every stream that is not co-op. */
@@ -3249,6 +3264,144 @@ static void build_app_row(coop_dialog_t *dlg, lv_obj_t *content, lv_group_t *gro
     }
 }
 
+/* ------------------------------------------------------- host monitor off */
+
+/** Can @p machine switch its monitor off for the session? A PC that is asleep counts as "yes": the launch asks only
+ *  one that offers it (session_worker.c). */
+static bool monitor_off_possible(const coop_dialog_t *dlg, int machine) {
+    const pclist_t *node = pcmanager_node(pcmanager, &dlg->machine_uuid[machine]);
+    if (node == NULL || node->server == NULL) {
+        return true;
+    }
+    return !local_host_is_this_pc(node->server->serverInfo.address) &&
+           (node->server->umbraCapsKnown ? (node->server->umbraCaps & UMBRA_CAP_MONITOR_OFF) != 0
+                                         : !host_online(&dlg->machine_uuid[machine]));
+}
+
+static void refresh_monitor(coop_dialog_t *dlg) {
+    if (dlg->monitor_row == NULL) {
+        return;
+    }
+    const bool show = !dlg->sections_hidden && app_configuration->coop_monitor_mode == HOST_MONITOR_CHOOSE &&
+                      (monitor_off_possible(dlg, 0) || monitor_off_possible(dlg, 1));
+    if (show == lv_obj_has_flag(dlg->monitor_row, LV_OBJ_FLAG_HIDDEN)) {
+        if (show) {
+            lv_obj_clear_flag(dlg->monitor_row, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            if (section_has_focus(dlg->monitor_row)) {
+                lv_group_focus_next(lv_obj_get_group(dlg->monitor_row));
+            }
+            lv_obj_add_flag(dlg->monitor_row, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    const char *choice = dlg->monitor_off ? locstr("Yes") : locstr("No");
+    if (strcmp(lv_label_get_text(dlg->monitor_text[0]), choice) != 0) {
+        lv_label_set_text(dlg->monitor_text[0], choice);
+    }
+    for (int i = 0; i < 2; ++i) {
+        const bool on_cursor = dlg->monitor_focused && i == dlg->monitor_cursor;
+        const lv_opa_t opa = on_cursor ? LV_OPA_COVER : LV_OPA_TRANSP;
+        if (lv_obj_get_style_bg_opa(dlg->monitor_card[i], 0) == opa) {
+            continue;
+        }
+        lv_obj_set_style_bg_color(dlg->monitor_card[i], lv_palette_main(LV_PALETTE_BLUE), 0);
+        lv_obj_set_style_bg_opa(dlg->monitor_card[i], opa, 0);
+        if (on_cursor) {
+            lv_obj_set_style_text_color(dlg->monitor_text[i], lv_color_black(), 0);
+        } else {
+            lv_obj_remove_local_style_prop(dlg->monitor_text[i], LV_STYLE_TEXT_COLOR, 0);
+        }
+    }
+}
+
+static void monitor_act(coop_dialog_t *dlg, int cursor) {
+    dlg->monitor_cursor = cursor;
+    if (cursor == 0) {
+        dlg->monitor_off = !dlg->monitor_off;
+    } else {
+        app_configuration->coop_monitor_mode = dlg->monitor_off ? HOST_MONITOR_OFF : HOST_MONITOR_ON;
+        app_configuration->coop_monitor_off = dlg->monitor_off;
+        settings_save(app_configuration);
+        lv_label_set_text(dlg->monitor_note, dlg->monitor_off
+                ? locstr("Co-op now always switches the host monitors off. Change it in Settings > Co-op.")
+                : locstr("Co-op now always leaves the host monitors on. Change it in Settings > Co-op."));
+        lv_obj_clear_flag(dlg->monitor_note, LV_OBJ_FLAG_HIDDEN);
+    }
+    refresh_monitor(dlg);
+}
+
+static void monitor_focus_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    /* From the event, not the group: DEFOCUSED is sent before the group moves on. */
+    dlg->monitor_focused = lv_event_get_code(e) == LV_EVENT_FOCUSED;
+    refresh_monitor(dlg);
+}
+
+static void monitor_key_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    const uint32_t key = lv_event_get_key(e);
+    if (!section_has_focus(dlg->monitor_row)) {
+        return;
+    }
+    if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT) {
+        dlg->monitor_cursor = key == LV_KEY_LEFT ? 0 : 1;
+        refresh_monitor(dlg);
+    } else if (key == LV_KEY_UP) {
+        lv_group_focus_prev(lv_obj_get_group(dlg->monitor_row));
+    } else if (key == LV_KEY_DOWN) {
+        lv_group_focus_next(lv_obj_get_group(dlg->monitor_row));
+    }
+}
+
+static void monitor_click_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    section_click_focus(dlg->monitor_row);
+    if (!click_from_pointer()) {
+        monitor_act(dlg, dlg->monitor_cursor);
+    }
+}
+
+static void monitor_card_click_cb(lv_event_t *e) {
+    coop_dialog_t *dlg = lv_event_get_user_data(e);
+    const int cursor = lv_event_get_current_target(e) == dlg->monitor_card[1] ? 1 : 0;
+    section_click_focus(dlg->monitor_row);
+    monitor_act(dlg, cursor);
+}
+
+static void build_monitor_row(coop_dialog_t *dlg, lv_obj_t *content, lv_group_t *group) {
+    dlg->monitor_off = app_configuration->coop_monitor_off;
+    dlg->monitor_row = focusable_row(content, group, dlg);
+    row_heading(dlg->monitor_row, locstr("Host monitor off"));
+    lv_obj_add_event_cb(dlg->monitor_row, monitor_key_cb, LV_EVENT_KEY, dlg);
+    lv_obj_add_event_cb(dlg->monitor_row, monitor_focus_cb, LV_EVENT_FOCUSED, dlg);
+    lv_obj_add_event_cb(dlg->monitor_row, monitor_focus_cb, LV_EVENT_DEFOCUSED, dlg);
+    lv_obj_add_event_cb(dlg->monitor_row, monitor_click_cb, LV_EVENT_SHORT_CLICKED, dlg);
+    lv_obj_add_event_cb(dlg->monitor_row, accept_all_cb, LV_EVENT_LONG_PRESSED, dlg);
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *card = lv_obj_create(dlg->monitor_row);
+        lv_obj_remove_style_all(card);
+        lv_obj_set_size(card, LV_PCT(SECTION_COL_PCT), LV_SIZE_CONTENT);
+        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_all(card, lv_dpx(4), 0);
+        lv_obj_set_style_radius(card, lv_dpx(4), 0);
+        lv_obj_set_style_border_width(card, lv_dpx(1), 0);
+        lv_obj_set_style_border_color(card, lv_palette_main(LV_PALETTE_GREY), 0);
+        lv_obj_t *text = dialog_label(card, i == 0 ? NULL : locstr("Set as default"));
+        lv_label_set_long_mode(text, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(text, LV_PCT(100));
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        ui_hover_mark(card);
+        lv_obj_add_event_cb(card, monitor_card_click_cb, LV_EVENT_SHORT_CLICKED, dlg);
+        dlg->monitor_card[i] = card;
+        dlg->monitor_text[i] = text;
+    }
+    dlg->monitor_note = dialog_label(content, NULL);
+    lv_label_set_long_mode(dlg->monitor_note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(dlg->monitor_note, LV_PCT(100));
+    lv_obj_add_flag(dlg->monitor_note, LV_OBJ_FLAG_HIDDEN);
+}
+
 /**
  * THE LINE AT THE TOP OF THE POPUP THAT SAYS WHAT THIS PAIRING WILL ACTUALLY DO.
  *
@@ -3414,7 +3567,6 @@ void coop_dialog_open(launcher_fragment_t *launcher) {
     }
     collect_pads(dlg);
 
-    /* One start: co-op no longer offers "Start, monitors off" (launch_session). */
     static const char *btn_texts[] = {translatable("Start co-op"), translatable("Cancel"), ""};
     dlg->start_btns = 1;
     lv_obj_t *msgbox = lv_msgbox_create_i18n(NULL, locstr("Co-op session"), NULL, btn_texts, false);
@@ -3594,6 +3746,9 @@ void coop_dialog_open(launcher_fragment_t *launcher) {
     /* --- the apps ---------------------------------------------------------- */
     build_app_row(dlg, content, group);
 
+    /* --- the PCs' monitors -------------------------------------------------- */
+    build_monitor_row(dlg, content, group);
+
     /* --- orientation ------------------------------------------------------- */
     dlg->orient_row = focusable_row(content, group, dlg);
     row_heading(dlg->orient_row, locstr("Display orientation"));
@@ -3686,6 +3841,7 @@ void coop_dialog_open(launcher_fragment_t *launcher) {
     apps_load(dlg, 0);
     apps_load(dlg, 1);
     refresh_apps(dlg);
+    refresh_monitor(dlg);
     /* ASK ABOUT ANY UNKNOWN GPU NOW, BEFORE THE USER CAN PRESS START. The banner one row above
      * describes what this pairing will do, and until the question is answered it can only say
      * "detection unavailable" -- which is a worse thing to show someone than a question with

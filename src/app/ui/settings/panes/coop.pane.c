@@ -194,6 +194,12 @@ static const pref_dropdown_int_entry_t orientation_entries[] = {
 
 
 
+static const pref_dropdown_int_entry_t monitor_entries[] = {
+        {.name = "Choose when starting co-op", .value = HOST_MONITOR_CHOOSE},
+        {.name = "Always off", .value = HOST_MONITOR_OFF},
+        {.name = "Always on", .value = HOST_MONITOR_ON},
+};
+
 static const pref_dropdown_int_entry_t encoder_entries[] = {
         {.name = "Automatic (recommended)", .value = COOP_ENCODER_AUTO},
         {.name = "Each PC's own encoder", .value = COOP_ENCODER_NATIVE},
@@ -1957,6 +1963,15 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
                                      "this."), false);
     }
 
+
+    pref_header(view, locstr("Computers' monitors during co-op"));
+    lv_obj_t *monitor = pref_dropdown_int(view, monitor_entries, sizeof(monitor_entries) / sizeof(monitor_entries[0]),
+                                          &app_configuration->coop_monitor_mode, NULL);
+    lv_obj_set_width(monitor, LV_PCT(100));
+    pref_desc_label(view, locstr("Whether the two computers' own screens switch off while you play. \"Choose\" shows "
+                                 "\"Host monitor off\" on the co-op launch screen; the others hide it there and always "
+                                 "do the same. Needs Umbra on the computer, and never applies to the computer this app "
+                                 "is running on. Normal streams have their own setting under Host Settings."), false);
 
     build_gpu_rows(pane, view);
 

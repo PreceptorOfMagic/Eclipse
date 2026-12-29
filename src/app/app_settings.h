@@ -227,6 +227,11 @@ typedef struct app_settings_t {
     bool coop_apps_linked;
     char *coop_primary_app;
     char *coop_secondary_app;
+    /** THE PCs' OWN MONITORS DURING CO-OP: HOST_MONITOR_CHOOSE / _OFF / _ON, apart from host_monitor_mode, which is
+     *  for normal streams (user, 2026-12-29). CHOOSE (default) shows a row in the co-op screen; its "Set as default"
+     *  turns the choice made there into OFF or ON, and the row goes. coop_monitor_off: the row's last choice. */
+    int coop_monitor_mode;
+    bool coop_monitor_off;
     /** The ids the last co-op session started those apps under, 0 when none is open any more (an ordinary stream
      *  from either PC clears them). They tell a game left running by co-op from the same game streamed alone. */
     int coop_open_primary_id;

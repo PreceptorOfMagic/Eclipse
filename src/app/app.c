@@ -83,8 +83,11 @@ void app_launch_choose_host_monitor(bool chose_off) {
     setenv(HOST_MONITOR_OFF_ENV, off ? "1" : "0", 1);
 }
 
-void app_launch_keep_host_monitors_on(void) {
-    setenv(HOST_MONITOR_OFF_ENV, "0", 1);
+void app_launch_coop_host_monitors(void) {
+    const app_settings_t *c = app_configuration;
+    const bool off = c != NULL && (c->coop_monitor_mode == HOST_MONITOR_OFF ||
+                                   (c->coop_monitor_mode == HOST_MONITOR_CHOOSE && c->coop_monitor_off));
+    setenv(HOST_MONITOR_OFF_ENV, off ? "1" : "0", 1);
 }
 
 bool app_launch_host_monitor_off(void) {
