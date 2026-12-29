@@ -3387,7 +3387,9 @@ static void build_monitor_row(coop_dialog_t *dlg, lv_obj_t *content, lv_group_t 
         lv_obj_set_style_radius(card, lv_dpx(4), 0);
         lv_obj_set_style_border_width(card, lv_dpx(1), 0);
         lv_obj_set_style_border_color(card, lv_palette_main(LV_PALETTE_GREY), 0);
-        lv_obj_t *text = dialog_label(card, i == 0 ? NULL : locstr("Set as default"));
+        lv_obj_t *text = dialog_label(card, NULL);
+        /* A text of its own: LONG_DOT writes the dots into it. */
+        lv_label_set_text(text, i == 0 ? "" : locstr("Set as default"));
         lv_label_set_long_mode(text, LV_LABEL_LONG_DOT);
         lv_obj_set_width(text, LV_PCT(100));
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
