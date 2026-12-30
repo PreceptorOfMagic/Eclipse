@@ -73,6 +73,9 @@ void session_input_started(stream_input_t *input);
 
 void session_input_stopped(stream_input_t *input);
 
+/** Logs what each controller sent during this stream and starts counting anew. */
+void session_gamepad_traffic_end(void);
+
 void session_input_screen_keyboard_opened(stream_input_t *input);
 
 void session_input_screen_keyboard_closed(stream_input_t *input);

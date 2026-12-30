@@ -1,5 +1,7 @@
 #include "app.h"
 
+#include <stdlib.h>
+
 #include <Limelight.h>
 
 #include "stream/input/session_input.h"
@@ -662,10 +664,51 @@ static void release_buttons(stream_input_t *input, app_gamepad_state_t *gamepad)
     coop_input_send_controller(gamepad->gs_id, active_mask, 0, 0, 0, 0, 0, 0, 0);
 }
 
+/* WHAT EACH PAD REALLY SENT, for the report: "the controller did nothing" can mean that nothing reached Eclipse, that
+ * nothing was sent, or that the host ignored it. The first use of a pad is logged when it happens and the totals at the
+ * end of the stream; Umbra logs the arrival on its side. Main thread only, like every caller. */
+typedef struct {
+    uint32_t states, used;
+    bool primary, partner;
+} pad_traffic_t;
+static pad_traffic_t pad_traffic[16];
+
+static void pad_traffic_note(const app_gamepad_state_t *gamepad, short buttons, unsigned char lt, unsigned char rt,
+                             short lx, short ly, short rx, short ry) {
+    if (gamepad->gs_id < 0 || gamepad->gs_id >= 16) {
+        return;
+    }
+    pad_traffic_t *t = &pad_traffic[gamepad->gs_id];
+    const int route = coop_input_route(gamepad->gs_id);
+    t->primary |= coop_input_primary_slot(gamepad->gs_id) >= 0;
+    t->partner |= route == COOP_PAD_SECONDARY || route == COOP_PAD_BOTH;
+    t->states++;
+    const int far = 12000;
+    if (buttons != 0 || lt > 60 || rt > 60 || abs(lx) > far || abs(ly) > far || abs(rx) > far || abs(ry) > far) {
+        if (t->used++ == 0) {
+            commons_log_info("Input", "Controller %d: first button or stick used, sent to %s", gamepad->gs_id,
+                             t->primary && t->partner ? "both PCs" : t->partner ? "the other PC" : "this stream's PC");
+        }
+    }
+}
+
+void session_gamepad_traffic_end(void) {
+    for (int i = 0; i < 16; ++i) {
+        const pad_traffic_t *t = &pad_traffic[i];
+        if (t->states > 0) {
+            commons_log_info("Input", "Controller %d sent %u states to %s, %u of them with a button or stick in use", i,
+                             t->states, t->primary && t->partner ? "both PCs" : t->partner ? "the other PC"
+                                                                                          : "this stream's PC", t->used);
+        }
+    }
+    memset(pad_traffic, 0, sizeof(pad_traffic));
+}
+
 static void send_primary_controller(stream_input_t *input, const app_gamepad_state_t *gamepad,
                                     short buttons, unsigned char left_trigger,
                                     unsigned char right_trigger, short lx, short ly,
                                     short rx, short ry) {
+    pad_traffic_note(gamepad, buttons, left_trigger, right_trigger, lx, ly, rx, ry);
     const int primary_slot = coop_input_primary_slot(gamepad->gs_id);
     if (primary_slot < 0) {
         return;

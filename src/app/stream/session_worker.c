@@ -154,6 +154,25 @@ static void session_log_host(GS_CLIENT client, const SERVER_DATA *server) {
     free(text);
 }
 
+/* CO-OP HAS TWO HOSTS, and the fault is often on the other one: a report used to hold player 1's host log only.
+ * Fetched here and not by the co-op secondary, which is already being closed and whose stderr nobody keeps. */
+static void session_log_coop_partner(GS_CLIENT client, const SERVER_DATA *server) {
+    if (!app_launch_coop_requested() || server == NULL || app_configuration->coop_primary_uuid == NULL ||
+        app_configuration->coop_secondary_uuid == NULL) {
+        return;
+    }
+    uuidstr_t mine, partner;
+    uuidstr_fromstr(&mine, server->uuid);
+    const bool primary = uuidstr_t_equals_s(&mine, app_configuration->coop_primary_uuid);
+    uuidstr_fromstr(&partner, primary ? app_configuration->coop_secondary_uuid : app_configuration->coop_primary_uuid);
+    const pclist_t *node = pcmanager_node(pcmanager, &partner);
+    if (node == NULL || node->server == NULL) {
+        commons_log_info("Session", "Host log: the other PC of this co-op session is not known here");
+        return;
+    }
+    session_log_host(client, node->server);
+}
+
 static void session_log_end(const session_t *session, int start_result, Uint32 started_ms) {
     const double secs = (SDL_GetTicks() - started_ms) / 1000.0;
     if (start_result == INT_MIN) {
@@ -545,6 +564,7 @@ int session_worker(session_t *session) {
     session_log_end(session, session_start_result, session_started_ms);
     if (coop_secondary_mode() == NULL) {
         session_log_host(client, server);
+        session_log_coop_partner(client, server);
     }
     /* This PC's own display of a co-op session run locally goes now (no-op for every other session), before the
      * session file that guards the client window through the layout change does. */

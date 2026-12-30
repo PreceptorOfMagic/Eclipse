@@ -79,6 +79,7 @@ void session_input_started(stream_input_t *input) {
 
 void session_input_stopped(stream_input_t *input) {
     pointer_gesture_reset(input);
+    session_gamepad_traffic_end();
     input->started = false;
     input->announcedGamepadMask = 0;
     input->remoteOkPressed = false;
