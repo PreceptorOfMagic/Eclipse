@@ -683,8 +683,8 @@ static void pad_traffic_note(const app_gamepad_state_t *gamepad, short buttons, 
     t->primary |= coop_input_primary_slot(gamepad->gs_id) >= 0;
     t->partner |= route == COOP_PAD_SECONDARY || route == COOP_PAD_BOTH;
     t->states++;
-    const int far = 12000;
-    if (buttons != 0 || lt > 60 || rt > 60 || abs(lx) > far || abs(ly) > far || abs(rx) > far || abs(ry) > far) {
+    const int deflected = 12000;
+    if (buttons != 0 || lt > 60 || rt > 60 || abs(lx) > deflected || abs(ly) > deflected || abs(rx) > deflected || abs(ry) > deflected) {
         if (t->used++ == 0) {
             commons_log_info("Input", "Controller %d: first button or stick used, sent to %s", gamepad->gs_id,
                              t->primary && t->partner ? "both PCs" : t->partner ? "the other PC" : "this stream's PC");
