@@ -73,6 +73,7 @@ void commons_log_printf(commons_log_level level, const char *tag, const char *fm
 }
 
 int coop_input_primary_slot(int gs_id) { return gs_id; }
+int coop_input_route(int gs_id) { (void) gs_id; return 0; }
 uint16_t coop_input_primary_mask(uint16_t mask) { return mask; }
 void coop_input_send_arrive(int gs_id, uint16_t mask, uint8_t type, uint16_t caps, uint32_t buttons) {
     (void) gs_id; (void) mask; (void) type; (void) caps; (void) buttons;
