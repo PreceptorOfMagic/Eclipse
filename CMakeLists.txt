@@ -644,6 +644,7 @@ else ()
         target_sources(moonlight-lib PRIVATE src/app/platform/windows/pad_view_win.c)
         # ...and the ones SDL leaves out, brought back (Windows.Gaming.Input is loaded at run time).
         target_sources(moonlight-lib PRIVATE src/app/platform/windows/pad_rescue_win.c)
+        target_sources(moonlight-lib PRIVATE src/app/platform/windows/present_guard_win.c)
         # The taskbar icon's right-click menu (src/app/platform/taskbar_menu.h): a jump list built with
         # the shell's COM objects (ole32 + the uuid library for their CLSIDs/IIDs).
         target_sources(moonlight-lib PRIVATE src/app/platform/windows/taskbar_menu_win.c)

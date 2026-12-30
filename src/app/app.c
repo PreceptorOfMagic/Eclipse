@@ -33,6 +33,7 @@
 #include "stream/video/coop_secondary.h"
 #if defined(_WIN32)
 #include "platform/windows/pad_rescue_win.h"
+#include "platform/windows/present_guard_win.h"
 #include "ui/streaming/streaming.controller.h"
 #endif
 #include "ui/root.h"
@@ -450,7 +451,12 @@ void app_run_loop(app_t *app) {
      * an SDL texture to its UI-thread retirement queue during worker cleanup. Its pending
      * hook stays alive until SS4S_Quit and must get one final main-thread draw to destroy
      * that texture safely. */
-    if (ui_stream_frame_pending() || local_pane_session_frame_pending()) {
+#if defined(_WIN32)
+    const bool present_again = present_guard_due();
+#else
+    const bool present_again = false;
+#endif
+    if (ui_stream_frame_pending() || local_pane_session_frame_pending() || present_again) {
         lv_disp_t *disp = lv_disp_get_default();
         if (disp != NULL) {
             lv_app_redraw_now(disp->driver);

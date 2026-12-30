@@ -1,6 +1,9 @@
 #include "ui/root.h"
 #include "lv_disp_drv_app.h"
 #include "platform/local_pane_session.h"
+#if defined(_WIN32)
+#include "platform/windows/present_guard_win.h"
+#endif
 
 #include "draw/sdl/lv_draw_sdl.h"
 
@@ -96,7 +99,11 @@ void lv_app_redraw_now(lv_disp_drv_t *disp_drv) {
     local_pane_session_draw(renderer);   /* host-and-client co-op: this PC's half, under the UI (Linux) */
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
     SDL_RenderCopy(renderer, texture, NULL, NULL);
+#if defined(_WIN32)
+    present_guard_present(renderer);
+#else
     SDL_RenderPresent(renderer);
+#endif
     SDL_SetRenderTarget(renderer, texture);
 }
 
