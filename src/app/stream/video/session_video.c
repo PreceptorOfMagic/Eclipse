@@ -1697,6 +1697,9 @@ static void coop_trace_emit(SS4S_VideoFeedResult r, size_t len,
  * one thread at a time (pace_lock). */
 static Uint64 feed_load_since = 0, feed_load_busy = 0;
 static float feed_load = 0;
+/* The decoder has taken a keyframe of the joined picture. Before that a picture for the partner alone has nothing to
+ * refer to: FFmpeg calls it corrupt, and an old Intel driver (HD 4600) never returned from decoding it (2026-12-31). */
+static bool feed_anchored = false;
 
 static void feed_load_add(Uint64 begin, Uint64 end) {
     const Uint64 second = SDL_GetPerformanceFrequency();
@@ -1759,6 +1762,9 @@ static SS4S_VideoFeedResult diag_feed(feed_site_t site, const unsigned char *buf
     SS4S_VideoFeedResult r = SS4S_PlayerVideoFeed(player, buf, len, flags);
 #ifdef COOP_PC_DECODER
     feed_load_add(load_begin, SDL_GetPerformanceCounter());
+    if (site == FEED_SITE_ORDINARY && (flags & SS4S_VIDEO_FEED_DATA_KEYFRAME) != 0 && r == SS4S_VIDEO_FEED_OK) {
+        feed_anchored = true;
+    }
 #endif
     if (tracing) { coop_trace_emit(r, len, fe, coop_trace_now_ms()); }
     if (diag_fail_every > 0 && site == diag_fail_site) {
@@ -4263,7 +4269,7 @@ static unsigned pace_due_in(bool *all) {
     *all = false;
     const bool ready = pace_stacked ? coop_hh_ready && coop_hh_primed && coop_hh_nonvcl_len > 0 && !coop_hh_chain_broken
                                     : coop_vt_ready && coop_vt_poc_init && !coop_vt_chain_broken;
-    if (!ready || pace_mine_len == 0 || pace_ours_ms == 0 || coop_pane_buf == NULL || coop_coord_queued() == 0) {
+    if (!ready || !feed_anchored || pace_mine_len == 0 || pace_ours_ms == 0 || coop_pane_buf == NULL || coop_coord_queued() == 0) {
         return PACE_IDLE;
     }
     /* A DECODER THAT CANNOT KEEP UP gets no pictures of its own from here: they made it fall further behind (HD 4600,
@@ -4333,6 +4339,7 @@ static void coop_pace_start(void) {
     pace_fed = pace_overloads = 0;
     pace_overloaded = false;
     feed_load = 0;
+    feed_anchored = false;
     SDL_AtomicSet(&pace_stop, 0);
     SDL_AtomicSet(&pace_ours_waiting, 0);
     /* Kept for the life of the app: a wake-up may still be on its way when a session ends. */
