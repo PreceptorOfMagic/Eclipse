@@ -3987,3 +3987,24 @@ signed-in desktop.
 | `ECLIPSE_PAD_RESCUE` (environment, Windows) | absent | SRC | Test aid. Set = look for controllers through Windows.Gaming.Input even when `SDL_GAMECONTROLLER_IGNORE_DEVICES` is set (Steam sets that, and the search is then off). Off is logged by `[PadRescue]`: "Windows.Gaming.Input is not used" |
 | `SDL_HINT_JOYSTICK_RAWINPUT` (SDL 2.32) | `0`, set in app_input.c | MEASURED 2026-12-28 | `0` = Xbox controllers come through XInput: their SDL path is `XInput#<slot>`. Raw input dropped one it could not open and kept XInput from adding it. Four controllers at most, no trigger rumble |
 | `IOCTL_XUSB_GET_LED_STATE` (`0x8000E008`, Microsoft's Xbox driver) | - | MEASURED 2026-12-29, two virtual 360 pads | In: version 0x0101 and controller index 0. Out byte 3: 2-5 flashing then on, 6-9 on, for player 1-4, which is XInput slot 0-3. Undocumented; where it fails the match is by list order and the log says `by order` |
+
+## 120. Co-op on PC decoders: each half at its own host's pace (2026-12-31)
+
+`src/app/stream/video/session_video.c`, `patches/client-deps/ss4s.patch` (`modules/ffmpeg/ffmpegvid.c`),
+`src/app/platform/windows/present_guard_win.c`, `core/libgamestream`, Umbra `coop_primary.cpp`. Constants in the source, no
+settings. PC decoders only (`COOP_PC_DECODER`); the TV and Steam Link are unchanged. Tests: Vega as the client, Vega,
+PC2 and SKYNET as hosts, a picture program that numbers its frames and names its PC, every picture of the screen recorded.
+
+| Name | Value | Evidence | Meaning and how to see it took effect |
+|---|---|---|---|
+| `pace_limit_ms` | 1.5 picture times (25 ms at 60 fps) | MEASURED 2026-12-31 | A waiting pane of the partner is fed on its own after this long, or at once while our host is slower than the stream. `[COOP-PACE] N peer pictures fed on arrival, limit M ms` at the end of a stream. Player 1 still, 4K60: the partner's new pictures on screen 9.5 -> 60 a second |
+| `pace_ours_gap` > 1.15 picture times | - | MEASURED 2026-12-31 | Our host counts as slow: its AVERAGE gap, not one gap |
+| `PACE_LOAD_STOP` / `PACE_LOAD_RESUME` | 0.60 / 0.25 | MEASURED 2026-12-31, HD 4600 | `feed_load` = share of the time spent inside the decoder, over half a second. Above STOP nothing is fed on arrival until it falls below RESUME. `decoder overloaded N times` in the same line |
+| `feed_anchored` | false until the decoder took a keyframe | MEASURED 2026-12-31 | Nothing is fed on arrival before that: an old Intel driver (igd11dxva64) never returned from it |
+| `SS4S_VIDEO_FEED_DATA_REPEAT` / `REPEAT_WAIT_MS` | 25 ms | MEASURED 2026-12-31 | The host only repeated its last picture (host processing time 0): it may wait this long for a new one instead of taking its screen refresh |
+| `COUNTED` / `NOTHING_CAME_MS` (present guard) | 64 / 25 ms | MEASURED 2026-12-31, HD 4600 | SDL presents with DO_NOT_WAIT and loses refused pictures; the guard shows them at the next refresh. When more than a third of the last 64 were refused, only if nothing new came for 25 ms |
+| converted peer IDR on the SPS reference set (`coop_peer_idr_to_trail_sps`) | on for every PC decoder | MEASURED 2026-12-31, RTX 2060 SUPER, D3D11VA | `[COOP] converted peer IDR points at the SPS reference set`. Without it the partner's half showed OUR PC's picture (side by side) or damage (stacked) for 10 s and more after a start. A test picture that looks alike on both PCs cannot show it |
+| `CableAddress` (serverinfo, Umbra) | absent | SRC, NOT tested on a real Wi-Fi connection | The address of this PC's cable, sent to a client that reached it over Wi-Fi. Eclipse then uses it: `using the cable` in the log |
+| UmbraCaps bits 3 and 5 | set when the GPU encoder is installed AND the graphics chip did not refuse it | MEASURED 2026-12-31, HD 4600 | Refused = "no supported associated OpenCL GPU" at Umbra's start and no other GPU. Umbra's log says "clients are told it is not available here" |
+| `FRONT_TIME_START` / `FRONT_TIME_RESUME` / `MAX_FRONT_TRIES` (Umbra) | 90 s / 20 s / 6 | MEASURED 2026-12-31 | How long after a co-op start or resume the program that fills the virtual display is brought to the front. Steam ignores controllers while it is not: a D-pad press changed nothing, and 71 % of the picture once in front. Log: "was not in front, where controllers do nothing; bringing it there" |
+| `MAX_CORRECTIONS` / `WINDOW_WATCH` / `CONNECT_TIME` (Umbra) | 3 / 15 s / 60 s | MEASURED 2026-12-30 | Steam's Preferred Display takes the primary display; it is put back at most three times |
