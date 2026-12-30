@@ -4196,6 +4196,10 @@ static pthread_t pace_thread;
 static SDL_sem *pace_sem = NULL;
 static bool pace_live = false;
 static SDL_atomic_t pace_stop;
+/* OUR HOST'S PICTURE GOES FIRST. Feeding blocks while the decoder is busy, and a mutex hands itself back to whoever
+ * asks first: with a slow decoder this thread took every turn and our host's pictures waited 600 ms (Intel HD 4600,
+ * 2026-12-31). So one picture per turn, and none while ours is waiting. */
+static SDL_atomic_t pace_ours_waiting;
 static unsigned char pace_mine[1u << 20];   /* our host's last P slice */
 static size_t pace_mine_len = 0;
 static bool pace_stacked = false;
@@ -4258,10 +4262,15 @@ static void *pace_run(void *arg) {
         pthread_mutex_lock(&pace_lock);
         bool all;
         while ((wait = pace_due_in(&all)) == 0) {
+            if (SDL_AtomicGet(&pace_ours_waiting) > 0) {
+                pthread_mutex_unlock(&pace_lock);
+                for (int i = 0; i < 50 && SDL_AtomicGet(&pace_ours_waiting) > 0; ++i) { SDL_Delay(1); }
+                pthread_mutex_lock(&pace_lock);
+                continue;
+            }
             const SS4S_VideoFeedFlags flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
-            const unsigned max = all ? COOP_VT_CATCHUP_MAX : 1u;
-            const unsigned fed = pace_stacked ? coop_hh_drain(pace_mine, pace_mine_len, max, 0, flags)
-                                              : coop_vt_drain(pace_mine, pace_mine_len, max, 0, flags);
+            const unsigned fed = pace_stacked ? coop_hh_drain(pace_mine, pace_mine_len, 1u, 0, flags)
+                                              : coop_vt_drain(pace_mine, pace_mine_len, 1u, 0, flags);
             pace_fed += fed;
             if (fed == 0) {
                 wait = PACE_IDLE;       /* a keyframe or a hole: our next picture deals with it */
@@ -4282,6 +4291,7 @@ static void coop_pace_start(void) {
     pace_ours_gap = 0;
     pace_fed = 0;
     SDL_AtomicSet(&pace_stop, 0);
+    SDL_AtomicSet(&pace_ours_waiting, 0);
     /* Kept for the life of the app: a wake-up may still be on its way when a session ends. */
     if (pace_sem == NULL && (pace_sem = SDL_CreateSemaphore(0)) == NULL) { return; }
     if (pthread_create(&pace_thread, NULL, pace_run, NULL) != 0) { return; }
@@ -4309,7 +4319,9 @@ static int vdec_submit_picture(PDECODE_UNIT decodeUnit);
 int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
 #ifdef COOP_PC_DECODER
     if (pace_live) {
+        SDL_AtomicIncRef(&pace_ours_waiting);
         pthread_mutex_lock(&pace_lock);
+        (void) SDL_AtomicDecRef(&pace_ours_waiting);
         const unsigned long now = coop_mono_ms();
         if (pace_ours_ms != 0) {
             /* Capped, so that a host coming out of a still screen counts as fast again within a few pictures. */
