@@ -60,6 +60,7 @@ app_gamepad_state_t *app_input_gamepad_state_by_index(app_input_t *input, int in
     (void) input; (void) index; return &pad;
 }
 bool app_input_gamepad_swaps_abxy(SDL_GameController *controller) { (void) controller; return false; }
+bool app_input_gamepad_swaps_xy(SDL_GameController *controller) { (void) controller; return false; }
 short app_input_get_max_gamepads(app_input_t *input) { (void) input; return 4; }
 
 bool bus_pushevent(int which, void *data1, void *data2) {
