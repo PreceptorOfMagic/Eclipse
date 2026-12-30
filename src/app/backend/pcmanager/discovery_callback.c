@@ -33,6 +33,7 @@ void pcmanager_lan_host_discovered(const sockaddr_t *addr, pcmanager_t *manager)
                             app_configuration->unsupported);
     if (ret == GS_OK) {
         commons_log_info("PCManager", "Finished updating status from %s", ip);
+        server = serverdata_prefer_cable(client, server);
         lan_host_status_update(manager, server);
     } else {
         serverdata_free(server);

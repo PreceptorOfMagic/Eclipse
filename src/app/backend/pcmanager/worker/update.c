@@ -31,6 +31,7 @@ int pcmanager_update_by_host(worker_context_t *context, const char *ip, uint16_t
     SERVER_DATA *server = serverdata_new();
     ret = gs_get_status(client, server, strdup(ip), port, app_configuration->unsupported);
     if (ret == GS_OK) {
+        server = serverdata_prefer_cable(client, server);
         SERVER_STATE state = {.code = server->paired ? SERVER_STATE_AVAILABLE : SERVER_STATE_NOT_PAIRED};
         pclist_upsert(manager, (const uuidstr_t *) server->uuid, &state, server);
     } else {

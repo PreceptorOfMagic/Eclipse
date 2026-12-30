@@ -475,7 +475,13 @@ int gs_applist(GS_CLIENT hnd, const SERVER_DATA *server, PAPP_LIST *list) {
     /* umbraCoop=1: Umbra lists its built-in "Co-op Pane" only to clients that ask (UmbraCaps bit 2), so the
      * co-op screen can resolve it while ordinary Moonlight clients do not see it. Stock hosts ignore it, and
      * the launcher hides the tile itself unless co-op is running there (apps.controller.c). */
-    construct_url(hnd, url, sizeof(url), true, server->serverInfo.address, server_port(server, true), "applist",
+    /* A PC just read from the saved list has no HTTPS port yet, and the usual one is wrong for a host on other ports:
+     * another host on the same PC then answered "not authorized" and co-op did not start (2026-12-31). */
+    uint16_t https_port = server_port(server, true);
+    if (https_port == 0 && server->extPort != 0) {
+        (void) resolve_ports(hnd, server->serverInfo.address, server->extPort, &https_port);
+    }
+    construct_url(hnd, url, sizeof(url), true, server->serverInfo.address, https_port, "applist",
                   "umbraCoop=1");
     if (http_request(hnd->http, url, data) != GS_OK) {
         ret = gs_set_error(GS_IO_ERROR, "Failed to get apps list");
@@ -1014,6 +1020,18 @@ static int load_server_status(GS_CLIENT hnd, PSERVER_DATA server) {
         }
         if (xml_search(data->memory, data->size, "UmbraCaps", &umbraCapsText) != GS_OK) {
             umbraCapsText = NULL;
+        }
+
+        if (server->cableAddress != NULL) {
+            free((void *) server->cableAddress);
+            server->cableAddress = NULL;
+        }
+        if (xml_search(data->memory, data->size, "CableAddress", (char **) &server->cableAddress) != GS_OK) {
+            server->cableAddress = NULL;
+        }
+        if (server->cableAddress != NULL && server->cableAddress[0] == '\0') {
+            free((void *) server->cableAddress);
+            server->cableAddress = NULL;
         }
 
         if (xml_modelist(data->memory, data->size, &server->modes) != GS_OK) {

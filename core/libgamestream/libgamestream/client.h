@@ -88,6 +88,9 @@ typedef struct _SERVER_DATA {
      *  apart from the value because Umbra always sends it -- even 0 -- and that alone identifies the build. */
     int umbraCaps;
     bool umbraCapsKnown;
+    /** Umbra, when it was asked over its Wi-Fi: the address of its plugged-in network card on our network, a better way
+     *  to the same PC. NULL otherwise. */
+    const char *cableAddress;
     int currentGame;
     /** ServerCodecModeSupport AS THE HOST REPORTED IT. Not serverInfo.serverCodecModeSupport: the session
      *  overwrites that with the client's own codec set before connecting (session.c). For support logs. */

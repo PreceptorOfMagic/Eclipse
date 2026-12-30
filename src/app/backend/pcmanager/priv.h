@@ -38,6 +38,9 @@ struct pcmanager_t {
 
 void serverdata_free(PSERVER_DATA data);
 
+/** @p server, or the same PC asked at its cable's address when it was reached over its Wi-Fi (then @p server is freed). */
+PSERVER_DATA serverdata_prefer_cable(GS_CLIENT client, PSERVER_DATA server);
+
 PSERVER_DATA serverdata_new();
 
 PSERVER_DATA serverdata_clone(const SERVER_DATA *src);
