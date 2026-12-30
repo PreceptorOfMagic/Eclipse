@@ -1709,6 +1709,13 @@ static bool feed_anchored = false;
 static unsigned feed_accepted = 0;      /* our host's pictures accepted in a row before that */
 #define FEED_ANCHORED_AFTER 120u        /* so many without a refusal: the decoder has what it needs, whatever it was */
 
+/* NOTHING REACHES THE DECODER BEFORE ITS FIRST KEYFRAME. A stacked session starts with pictures that refer to one it never
+ * got; FFmpeg refuses them on a current card, but an old Intel driver (HD 4600) did not return from the call, and Eclipse
+ * hung at the start (2026-12-31, in the published version too). They get the answer they always got: a keyframe is
+ * needed. Not for ever: after FEED_ANCHORED_AFTER of them the decoder has to decide itself. */
+static bool feed_gate = false;          /* a co-op session runs */
+static unsigned feed_withheld = 0;
+
 /* Is the picture REALLY a keyframe? The flag says what our host sent: a stacked session's first keyframe goes out folded
  * into an ordinary picture (the partner is not there yet), and the decoder refuses everything until the next one. */
 static bool feed_is_irap(const unsigned char *buf, size_t len) {
@@ -1778,6 +1785,13 @@ static SS4S_VideoFeedResult diag_feed(feed_site_t site, const unsigned char *buf
     }
 #endif
 #ifdef COOP_PC_DECODER
+    if (feed_gate && !feed_anchored && feed_withheld < FEED_ANCHORED_AFTER && !feed_is_irap(buf, len)) {
+        if (feed_withheld++ == 0 && diag_log != NULL) {
+            fprintf(diag_log, "[COOP] pictures before the first keyframe are kept from the decoder\n");
+            fflush(diag_log);
+        }
+        return SS4S_VIDEO_FEED_REQUEST_KEYFRAME;
+    }
     const Uint64 load_begin = SDL_GetPerformanceCounter();
 #endif
     SS4S_VideoFeedResult r = SS4S_PlayerVideoFeed(player, buf, len, flags);
@@ -4368,13 +4382,14 @@ static void coop_pace_start(void) {
     pace_overloaded = false;
     feed_load = 0;
     feed_anchored = false;
-    feed_accepted = 0;
+    feed_accepted = feed_withheld = 0;
     SDL_AtomicSet(&pace_stop, 0);
     SDL_AtomicSet(&pace_ours_waiting, 0);
     /* Kept for the life of the app: a wake-up may still be on its way when a session ends. */
     if (pace_sem == NULL && (pace_sem = SDL_CreateSemaphore(0)) == NULL) { return; }
     if (pthread_create(&pace_thread, NULL, pace_run, NULL) != 0) { return; }
     pace_live = true;
+    feed_gate = true;
     coop_coord_set_wakeup(pace_wake);
 }
 
@@ -4386,6 +4401,7 @@ static void coop_pace_stop(void) {
     SDL_SemPost(pace_sem);
     pthread_join(pace_thread, NULL);
     pace_live = false;
+    feed_gate = false;
     if (diag_log != NULL) {
         fprintf(diag_log, "[COOP-PACE] %u peer pictures fed on arrival, limit %u ms, decoder overloaded %u times\n", pace_fed,
                 pace_limit_ms(), pace_overloads);
