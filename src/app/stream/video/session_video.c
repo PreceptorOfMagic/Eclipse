@@ -1706,6 +1706,21 @@ static float feed_load = 0;
 /* The decoder has taken a keyframe of the joined picture. Before that a picture for the partner alone has nothing to
  * refer to: FFmpeg calls it corrupt, and an old Intel driver (HD 4600) never returned from decoding it (2026-12-31). */
 static bool feed_anchored = false;
+static unsigned feed_accepted = 0;      /* our host's pictures accepted in a row before that */
+#define FEED_ANCHORED_AFTER 120u        /* so many without a refusal: the decoder has what it needs, whatever it was */
+
+/* Is the picture REALLY a keyframe? The flag says what our host sent: a stacked session's first keyframe goes out folded
+ * into an ordinary picture (the partner is not there yet), and the decoder refuses everything until the next one. */
+static bool feed_is_irap(const unsigned char *buf, size_t len) {
+    for (size_t i = 0; i + 4 < len; ++i) {
+        if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
+            const int type = (buf[i + 3] >> 1) & 0x3F;
+            if (type <= 31) { return type >= 16 && type <= 23; }
+            i += 2;
+        }
+    }
+    return false;
+}
 
 static void feed_load_add(Uint64 begin, Uint64 end) {
     const Uint64 second = SDL_GetPerformanceFrequency();
@@ -1768,8 +1783,9 @@ static SS4S_VideoFeedResult diag_feed(feed_site_t site, const unsigned char *buf
     SS4S_VideoFeedResult r = SS4S_PlayerVideoFeed(player, buf, len, flags);
 #ifdef COOP_PC_DECODER
     feed_load_add(load_begin, SDL_GetPerformanceCounter());
-    if (site == FEED_SITE_ORDINARY && (flags & SS4S_VIDEO_FEED_DATA_KEYFRAME) != 0 && r == SS4S_VIDEO_FEED_OK) {
-        feed_anchored = true;
+    if (!feed_anchored && site == FEED_SITE_ORDINARY) {
+        feed_accepted = r == SS4S_VIDEO_FEED_OK ? feed_accepted + 1u : 0u;
+        feed_anchored = r == SS4S_VIDEO_FEED_OK && (feed_accepted >= FEED_ANCHORED_AFTER || feed_is_irap(buf, len));
     }
 #endif
     if (tracing) { coop_trace_emit(r, len, fe, coop_trace_now_ms()); }
@@ -4346,6 +4362,7 @@ static void coop_pace_start(void) {
     pace_overloaded = false;
     feed_load = 0;
     feed_anchored = false;
+    feed_accepted = 0;
     SDL_AtomicSet(&pace_stop, 0);
     SDL_AtomicSet(&pace_ours_waiting, 0);
     /* Kept for the life of the app: a wake-up may still be on its way when a session ends. */
