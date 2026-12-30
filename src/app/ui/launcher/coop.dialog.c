@@ -3465,14 +3465,14 @@ static void build_mode_banner(coop_dialog_t *dlg, lv_obj_t *content) {
 
 
 
-    /* A HOST THAT SAID NO. Umbra reports whether its GPU HEVC encoder is installed (UmbraCaps bit 3);
-     * one that is not cannot open its pane, so say which PC and what fixes it before the user
+    /* A HOST THAT SAID NO. Umbra reports whether it has its GPU HEVC encoder (UmbraCaps bit 3: installed, and since
+     * 2026-12-31 also not refused by the graphics chip); one that has not cannot open its pane, so say which PC and what fixes it before the user
      * finds out from a pane that never appears. */
     if (plan->host_support_missing) {
         if (w > 0) { BANNER_APPEND("\n"); }
-        BANNER_APPEND("%s", locstr("One of these PCs reports that Umbra's GPU HEVC encoder is not installed, "
-                                   "and this pairing needs it on both. Install the current Umbra release on "
-                                   "that PC; its installer includes the encoder."));
+        BANNER_APPEND("%s", locstr("One of these PCs reports that it cannot use Umbra's GPU HEVC encoder, and "
+                                   "this pairing needs it on both. Install the current Umbra release on that PC. "
+                                   "If it is already there, that PC's graphics chip is too old for co-op."));
     }
 
     /* HDR IS REPORTED ON ITS OWN TERMS, and only when the user actually asked for it.
