@@ -966,6 +966,19 @@ void coop_coord_set_wakeup(void (*wake)(void)) {
     coord_wakeup = wake;
     pthread_mutex_unlock(&coord_lock);
 }
+
+unsigned long coop_coord_oldest_age_ms(void) {
+    unsigned long age = 0;
+    pthread_mutex_lock(&coord_lock);
+    if (coord_q_count > 0) {
+        const unsigned long arrived = coord_q_ms[coord_q_head];
+        const unsigned long t = now_ms();
+        age = t > arrived ? t - arrived : 0ul;
+    }
+    pthread_mutex_unlock(&coord_lock);
+    return age;
+}
+
 static unsigned coord_counter_snapshot(const unsigned *counter) {
     pthread_mutex_lock(&coord_lock);
     const unsigned value = *counter;

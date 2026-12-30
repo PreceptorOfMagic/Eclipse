@@ -1822,6 +1822,11 @@ static int vdec_delegate_setup(int videoFormat, int width, int height, int redra
 
 static void vdec_delegate_cleanup();
 
+#ifdef COOP_PC_DECODER
+static void coop_pace_start(void);
+static void coop_pace_stop(void);
+#endif
+
 static int vdec_delegate_submit(PDECODE_UNIT decodeUnit);
 
 static void vdec_stat_submit(const struct VIDEO_STATS *src, unsigned long now);
@@ -3805,6 +3810,9 @@ int vdec_delegate_setup(int videoFormat, int width, int height, int redrawRate, 
     }
     switch (open_result) {
         case SS4S_VIDEO_OPEN_OK:
+#ifdef COOP_PC_DECODER
+            coop_pace_start();
+#endif
             return 0;
         case SS4S_VIDEO_OPEN_UNSUPPORTED_CODEC:
             return CALLBACKS_SESSION_ERROR_VDEC_UNSUPPORTED;
@@ -3814,6 +3822,9 @@ int vdec_delegate_setup(int videoFormat, int width, int height, int redrawRate, 
 }
 
 void vdec_delegate_cleanup() {
+#ifdef COOP_PC_DECODER
+    coop_pace_stop();         /* it feeds the decoder and reads the coordinator: first of all */
+#endif
     coop_netcap_teardown();   /* stop the capture thread BEFORE anything it reads goes away */
     coop_pump_stop();
     if (coop_ready_thread_live) {
@@ -4040,7 +4051,267 @@ static void coop_emit_rate(FILE *diag_log) {
         }
     }
 
+/* EXTRA PICTURES FOR THE PEER'S WAITING PANES, up to @p max of them and leaving @p keep queued: each carries the
+ * peer's next pane beside a bit-exact repeat of our own tile (docs/coop-rate-decoupling.md). @p mine is one of our P
+ * slices, for its header. Returns how many were fed. */
+static unsigned coop_vt_drain(const unsigned char *mine, size_t mine_len, unsigned max, unsigned keep,
+                              SS4S_VideoFeedFlags flags) {
+    unsigned made = 0;
+    while (made < max &&
+           coop_coord_queued() > keep) {
+        coop_seq_plan_t cp;
+        coop_seq_verdict_t cv;
+        memset(&cp, 0, sizeof(cp));
+        memset(&cv, 0, sizeof(cv));
+        coop_seq_plan(&coop_vt_seq, false, &cp);
+        if (cp.kind != COOP_SEQ_TAKE_NEXT) { break; }
+#ifdef COOP_PC_DECODER
+        /* A PEER IDR IS NOT CATCH-UP'S TO TAKE. The builder refuses an IRAP (it cannot
+         * sit beside our all-skip tile) -- but only AFTER take_next has removed it, so
+         * the one picture that re-anchors the peer's chain was lost (cudrop) and every
+         * later pane predicted from a picture the decoder never had: blocks that stay
+         * in static areas (issue #27, runs W4/W5). Stop in front of it; the normal path
+         * below takes it and converts it. */
+        if (coop_coord_next_is_idr(cp.min_frame)) { coop_vt_cu_irap++; break; }
+#endif
+        uint32_t cf = 0;
+        unsigned cd = 0;
+        size_t cl = coop_coord_take_next(coop_pane_buf, coop_pane_cap,
+                                         cp.min_frame, &cf, &cd);
+        coop_seq_verdict(&coop_vt_seq, &cp, cl > 0, cf, cd, &cv);
+        if (cv.drop_lastpeer) {
+            coop_vt_lastpeer_len = 0;
+            if (cd > 0) { coop_vt_chain_broken = true; }
+        }
+        if (cv.request_idr_keep) { coop_coord_request_peer_idr_keep(); }
+#ifdef COOP_PC_DECODER
+        if (cl == 0 || !cv.accept) { if (cl > 0) { coop_vt_cu_drop++; } break; }
+#else
+        if (cl == 0 || !cv.accept) { break; }
+#endif
+        const unsigned cpoc = ++coop_vt_poc;
+        size_t cn = coop_vt_build_catchup(mine, mine_len, coop_pane_buf, cl,
+                                          cpoc, coop_vt_catch_buf,
+                                          sizeof(coop_vt_catch_buf));
+#ifdef COOP_PC_DECODER
+        if (cn == 0) { coop_vt_poc--; coop_vt_cu_drop++; break; }
+#else
+        if (cn == 0) { coop_vt_poc--; break; }
+#endif
+        if (coop_vt_lastpeer != NULL && cl <= coop_vt_cap) {
+            memcpy(coop_vt_lastpeer, coop_pane_buf, cl);
+            coop_vt_lastpeer_len = cl;
+        }
+        coop_trace_arm(COOP_TRACE_CATCHUP, true);
+        diag_feed(FEED_SITE_VT_CATCHUP, coop_vt_catch_buf, cn, flags);
+        coop_vt_catchup++;
+        made++;
+    }
+    return made;
+}
+
+/* The same for the two halves stacked. */
+static unsigned coop_hh_drain(const unsigned char *mine, size_t mine_len, unsigned max, unsigned keep,
+                              SS4S_VideoFeedFlags flags) {
+    unsigned hmade = 0;
+    while (hmade < max &&
+           coop_coord_queued() > keep) {
+        coop_seq_plan_t hp;
+        coop_seq_verdict_t hv;
+        memset(&hp, 0, sizeof(hp));
+        memset(&hv, 0, sizeof(hv));
+        coop_hh_cu_gate++;
+        coop_seq_plan(&coop_hh_seq, false, &hp);
+        if (hp.kind != COOP_SEQ_TAKE_NEXT) { coop_hh_cu_plan++; break; }
+#ifdef COOP_PC_DECODER
+        /* THE SAME RULE AS VERTICAL (issue #27): stop in FRONT of a peer IDR
+         * rather than take it and have the builder refuse it (why[4]) -- a
+         * refused pane was already off the queue, so the re-anchoring keyframe
+         * vanished. why[4] counts these stops too (stops = sum(why) - build); a
+         * CRA or other IRAP not led by VPS/SPS/PPS still reaches the refusal. */
+        if (coop_coord_next_is_idr(hp.min_frame)) { coop_hh_cu_why[4]++; break; }
+#endif
+        uint32_t hf = 0;
+        unsigned hd = 0;
+        size_t hl = coop_coord_take_next(coop_pane_buf, coop_pane_cap,
+                                         hp.min_frame, &hf, &hd);
+        coop_seq_verdict(&coop_hh_seq, &hp, hl > 0, hf, hd, &hv);
+        if (hv.drop_lastpeer) {
+            coop_hh_lastpeer_len = 0;
+            if (hd > 0) { coop_hh_chain_broken = true; }
+        }
+        if (hv.request_idr_keep) { coop_coord_request_peer_idr_keep(); }
+        if (hl == 0 || !hv.accept) { coop_hh_cu_take++; break; }
+        /* THE BLIND SPOT THAT MADE ppocjump MEANINGLESS. Catch-up consumes
+         * panes through its own take, so without this the POC tracker skipped
+         * every one of them and read the gap as a peer fault. */
+        {
+            coop_au_t cu_peer;
+            if (coop_au_parse(coop_pane_buf, hl, &cu_peer)) {
+                coop_hh_observe_peer(&cu_peer, hf);
+            }
+        }
+        const unsigned hpoc = ++coop_hh_poc;
+        size_t hn = coop_hh_build_catchup(mine, mine_len,
+                                          coop_pane_buf, hl, hpoc,
+                                          coop_vt_catch_buf,
+                                          sizeof(coop_vt_catch_buf));
+        if (hn == 0) { coop_hh_cu_build++; coop_hh_poc--; break; }
+        if (coop_hh_lastpeer != NULL && hl <= coop_pane_cap) {
+            memcpy(coop_hh_lastpeer, coop_pane_buf, hl);
+            coop_hh_lastpeer_len = hl;
+        }
+        coop_trace_arm(COOP_TRACE_CATCHUP, true);
+        diag_feed(FEED_SITE_HH_CATCHUP, coop_vt_catch_buf, hn, flags);
+        coop_vt_catchup++;
+        hmade++;
+    }
+    return hmade;
+}
+
+#ifdef COOP_PC_DECODER
+/* PEER PICTURES ARE FED WHEN THEY ARRIVE, NOT WHEN OUR HOST'S NEXT PICTURE DOES.
+ *
+ * Everything above runs inside vdec_delegate_submit, i.e. on OUR host's pictures. A host with a still screen sends
+ * only its minimum rate, so the other player's game was shown in clumps at that pace, with two panes always held
+ * back: 65 ms of waiting on average and 190 at worst at 60 fps against a default Umbra, and still 40 ms against a
+ * host with a high floor (measured 2026-12-30). Each host has to be its own monitor, whatever the other one does.
+ *
+ * This thread feeds a waiting pane as a catch-up picture: at once while our host is slower than the stream's rate, and
+ * otherwise as soon as a pane has waited PACE_LIMIT, one and a half picture times. Two hosts at full rate never get
+ * there -- our next picture takes the pane first -- so they are joined one to one as before, without extra pictures.
+ *
+ * PC decoders only: every picture of ours that finds no pane left is one more to decode, which a TV near its
+ * decoder's limit may not have room for.
+ *
+ * One lock covers everything a picture is built from. It is taken before the coordinator's, never after. */
+static pthread_mutex_t pace_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t pace_thread;
+static SDL_sem *pace_sem = NULL;
+static bool pace_live = false;
+static SDL_atomic_t pace_stop;
+static unsigned char pace_mine[1u << 20];   /* our host's last P slice */
+static size_t pace_mine_len = 0;
+static bool pace_stacked = false;
+static unsigned long pace_ours_ms = 0, pace_ours_gap = 0;
+static unsigned pace_fed = 0;
+
+#define PACE_IDLE 0xFFFFFFFFu
+
+static unsigned pace_limit_ms(void) {
+    const unsigned limit = 1500u / (unsigned) (vdec_stream_target_fps > 0 ? vdec_stream_target_fps : 60);
+    return limit < 4u ? 4u : limit;
+}
+
+/* Our picture's slice, before it is composed. An IRAP cannot head a repeat of our tile: wait for the next P. */
+static void coop_pace_note_slice(const unsigned char *slice, size_t len, bool irap, bool stacked) {
+    if (!pace_live) { return; }
+    pace_stacked = stacked;
+    if (irap || slice == NULL || len == 0 || len > sizeof(pace_mine)) {
+        pace_mine_len = 0;
+        return;
+    }
+    memcpy(pace_mine, slice, len);
+    pace_mine_len = len;
+}
+
+/* With pace_lock held. 0 = feed now (@p all: every waiting pane, else one), PACE_IDLE = nothing to wait for. */
+static unsigned pace_due_in(bool *all) {
+    *all = false;
+    const bool ready = pace_stacked ? coop_hh_ready && coop_hh_primed && coop_hh_nonvcl_len > 0 && !coop_hh_chain_broken
+                                    : coop_vt_ready && coop_vt_poc_init && !coop_vt_chain_broken;
+    if (!ready || pace_mine_len == 0 || pace_ours_ms == 0 || coop_pane_buf == NULL || coop_coord_queued() == 0) {
+        return PACE_IDLE;
+    }
+    const unsigned limit = pace_limit_ms();
+    const unsigned long since = coop_mono_ms() - pace_ours_ms;
+    if (pace_ours_gap > limit || since >= limit) {
+        *all = true;
+        return 0;
+    }
+    const unsigned long age = coop_coord_oldest_age_ms();
+    if (age >= limit) { return 0; }
+    const unsigned long longest = since > age ? since : age;
+    return (unsigned) (limit - longest);
+}
+
+static void *pace_run(void *arg) {
+    (void) arg;
+    unsigned wait = PACE_IDLE;
+    for (;;) {
+        if (wait == PACE_IDLE) {
+            SDL_SemWait(pace_sem);
+        } else {
+            SDL_SemWaitTimeout(pace_sem, wait);
+        }
+        while (SDL_SemTryWait(pace_sem) == 0) {}
+        if (SDL_AtomicGet(&pace_stop)) { break; }
+        pthread_mutex_lock(&pace_lock);
+        bool all;
+        while ((wait = pace_due_in(&all)) == 0) {
+            const SS4S_VideoFeedFlags flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
+            const unsigned max = all ? COOP_VT_CATCHUP_MAX : 1u;
+            const unsigned fed = pace_stacked ? coop_hh_drain(pace_mine, pace_mine_len, max, 0, flags)
+                                              : coop_vt_drain(pace_mine, pace_mine_len, max, 0, flags);
+            pace_fed += fed;
+            if (fed == 0) {
+                wait = PACE_IDLE;       /* a keyframe or a hole: our next picture deals with it */
+                break;
+            }
+        }
+        pthread_mutex_unlock(&pace_lock);
+    }
+    return NULL;
+}
+
+static void pace_wake(void) { SDL_SemPost(pace_sem); }
+
+static void coop_pace_start(void) {
+    if (pace_live || !coop_live || !coop_vt_catchup_enabled) { return; }
+    pace_mine_len = 0;
+    pace_ours_ms = pace_ours_gap = 0;
+    pace_fed = 0;
+    SDL_AtomicSet(&pace_stop, 0);
+    /* Kept for the life of the app: a wake-up may still be on its way when a session ends. */
+    if (pace_sem == NULL && (pace_sem = SDL_CreateSemaphore(0)) == NULL) { return; }
+    if (pthread_create(&pace_thread, NULL, pace_run, NULL) != 0) { return; }
+    pace_live = true;
+    coop_coord_set_wakeup(pace_wake);
+}
+
+/* Before the coordinator stops: it joins the thread that calls pace_wake only then. */
+static void coop_pace_stop(void) {
+    if (!pace_live) { return; }
+    coop_coord_set_wakeup(NULL);
+    SDL_AtomicSet(&pace_stop, 1);
+    SDL_SemPost(pace_sem);
+    pthread_join(pace_thread, NULL);
+    pace_live = false;
+    if (diag_log != NULL) {
+        fprintf(diag_log, "[COOP-PACE] %u peer pictures fed on arrival, limit %u ms\n", pace_fed, pace_limit_ms());
+        fflush(diag_log);
+    }
+}
+#endif
+
+static int vdec_submit_picture(PDECODE_UNIT decodeUnit);
+
 int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
+#ifdef COOP_PC_DECODER
+    if (pace_live) {
+        pthread_mutex_lock(&pace_lock);
+        const unsigned long now = coop_mono_ms();
+        pace_ours_gap = pace_ours_ms != 0 ? now - pace_ours_ms : 0;
+        pace_ours_ms = now;
+        const int result = vdec_submit_picture(decodeUnit);
+        pthread_mutex_unlock(&pace_lock);
+        return result;
+    }
+#endif
+    return vdec_submit_picture(decodeUnit);
+}
+
+static int vdec_submit_picture(PDECODE_UNIT decodeUnit) {
     coop_hh_tiled_ok = false;      /* per picture; only the tiled splice sets it */
     if ((size_t) decodeUnit->fullLength > buffer_size) {
         if ((size_t) decodeUnit->fullLength > DECODER_BUFFER_MAX_SIZE) {
@@ -4245,6 +4516,9 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         }
         const int vt_mine_type = (vt_mine != NULL) ? (int) ((vt_mine[0] >> 1) & 0x3F) : -1;
         const bool vt_mine_irap = vt_mine_type >= 16 && vt_mine_type <= 23;
+#ifdef COOP_PC_DECODER
+        coop_pace_note_slice(vt_mine, vt_mine_len, vt_mine_irap, false);
+#endif
         size_t vt_peer_len = 0;
         coop_au_t vt_peer;
         bool vt_have_peer = false;
@@ -4260,57 +4534,8 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
          * Runs the SAME sequencer as the normal take, so its anchor cannot desync. */
         if (coop_vt_catchup_enabled && coop_vt_ready && coop_live && coop_coord_connected() &&
             coop_pane_buf != NULL && vt_mine != NULL && vt_mine_len > 0 && !vt_mine_irap) {
-            unsigned made = 0;
             if (coop_coord_queued() >= COOP_VT_CATCHUP_START) {
-            while (made < COOP_VT_CATCHUP_MAX &&
-                   coop_coord_queued() > COOP_VT_CATCHUP_KEEP) {
-                coop_seq_plan_t cp;
-                coop_seq_verdict_t cv;
-                memset(&cp, 0, sizeof(cp));
-                memset(&cv, 0, sizeof(cv));
-                coop_seq_plan(&coop_vt_seq, false, &cp);
-                if (cp.kind != COOP_SEQ_TAKE_NEXT) { break; }
-#ifdef COOP_PC_DECODER
-                /* A PEER IDR IS NOT CATCH-UP'S TO TAKE. The builder refuses an IRAP (it cannot
-                 * sit beside our all-skip tile) -- but only AFTER take_next has removed it, so
-                 * the one picture that re-anchors the peer's chain was lost (cudrop) and every
-                 * later pane predicted from a picture the decoder never had: blocks that stay
-                 * in static areas (issue #27, runs W4/W5). Stop in front of it; the normal path
-                 * below takes it and converts it. */
-                if (coop_coord_next_is_idr(cp.min_frame)) { coop_vt_cu_irap++; break; }
-#endif
-                uint32_t cf = 0;
-                unsigned cd = 0;
-                size_t cl = coop_coord_take_next(coop_pane_buf, coop_pane_cap,
-                                                 cp.min_frame, &cf, &cd);
-                coop_seq_verdict(&coop_vt_seq, &cp, cl > 0, cf, cd, &cv);
-                if (cv.drop_lastpeer) {
-                    coop_vt_lastpeer_len = 0;
-                    if (cd > 0) { coop_vt_chain_broken = true; }
-                }
-                if (cv.request_idr_keep) { coop_coord_request_peer_idr_keep(); }
-#ifdef COOP_PC_DECODER
-                if (cl == 0 || !cv.accept) { if (cl > 0) { coop_vt_cu_drop++; } break; }
-#else
-                if (cl == 0 || !cv.accept) { break; }
-#endif
-                const unsigned cpoc = ++coop_vt_poc;
-                size_t cn = coop_vt_build_catchup(vt_mine, vt_mine_len, coop_pane_buf, cl,
-                                                  cpoc, coop_vt_catch_buf,
-                                                  sizeof(coop_vt_catch_buf));
-#ifdef COOP_PC_DECODER
-                if (cn == 0) { coop_vt_poc--; coop_vt_cu_drop++; break; }
-#else
-                if (cn == 0) { coop_vt_poc--; break; }
-#endif
-                if (coop_vt_lastpeer != NULL && cl <= coop_vt_cap) {
-                    memcpy(coop_vt_lastpeer, coop_pane_buf, cl);
-                    coop_vt_lastpeer_len = cl;
-                }
-                diag_feed(FEED_SITE_VT_CATCHUP, coop_vt_catch_buf, cn, flags);
-                coop_vt_catchup++;
-                made++;
-            }
+                (void) coop_vt_drain(vt_mine, vt_mine_len, COOP_VT_CATCHUP_MAX, COOP_VT_CATCHUP_KEEP, flags);
             }
         }
         if (coop_vt_ready && coop_live && coop_coord_connected() && coop_pane_buf != NULL) {
@@ -4455,6 +4680,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
             }
             /* FRESH, not "we managed to fill the column" -- counting vt_have_peer here would
              * score a repeat as a delivered pane and hide the gap all over again. */
+            coop_trace_arm(vt_fresh ? COOP_TRACE_FRESH : COOP_TRACE_HELD, vt_fresh);
             if (vt_fresh) { coop_vt_peer_used++; } else { coop_vt_peer_missing++; }
 
             /* PANE SIZE PER PICTURE, ours beside the peer's, for a run of consecutive
@@ -4965,6 +5191,9 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
              * theirs. */
             const int mine_type = (mine.slice_len[0] > 0) ? ((mine.slice[0][0] >> 1) & 0x3F) : -1;
             const bool mine_irap = mine_type >= 16 && mine_type <= 23;
+#ifdef COOP_PC_DECODER
+            if (!coop_vt_enabled) { coop_pace_note_slice(mine.slice[0], mine.slice_len[0], mine_irap, true); }
+#endif
             /* This composite picture's POC, assigned ONCE below and used by EVERY branch that
              * emits -- paired, concealed and fallback alike. */
             unsigned hh_this_poc = 0;
@@ -5025,58 +5254,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
                 if (coop_vt_catchup_enabled && coop_hh_ready && !mine_irap &&
                     coop_hh_nonvcl_len > 0 && mine.slice[0] != NULL &&
                     coop_coord_queued() >= COOP_VT_CATCHUP_START) {
-                    unsigned hmade = 0;
-                    while (hmade < COOP_VT_CATCHUP_MAX &&
-                           coop_coord_queued() > COOP_VT_CATCHUP_KEEP) {
-                        coop_seq_plan_t hp;
-                        coop_seq_verdict_t hv;
-                        memset(&hp, 0, sizeof(hp));
-                        memset(&hv, 0, sizeof(hv));
-                        coop_hh_cu_gate++;
-                        coop_seq_plan(&coop_hh_seq, false, &hp);
-                        if (hp.kind != COOP_SEQ_TAKE_NEXT) { coop_hh_cu_plan++; break; }
-#ifdef COOP_PC_DECODER
-                        /* THE SAME RULE AS VERTICAL (issue #27): stop in FRONT of a peer IDR
-                         * rather than take it and have the builder refuse it (why[4]) -- a
-                         * refused pane was already off the queue, so the re-anchoring keyframe
-                         * vanished. why[4] counts these stops too (stops = sum(why) - build); a
-                         * CRA or other IRAP not led by VPS/SPS/PPS still reaches the refusal. */
-                        if (coop_coord_next_is_idr(hp.min_frame)) { coop_hh_cu_why[4]++; break; }
-#endif
-                        uint32_t hf = 0;
-                        unsigned hd = 0;
-                        size_t hl = coop_coord_take_next(coop_pane_buf, coop_pane_cap,
-                                                         hp.min_frame, &hf, &hd);
-                        coop_seq_verdict(&coop_hh_seq, &hp, hl > 0, hf, hd, &hv);
-                        if (hv.drop_lastpeer) {
-                            coop_hh_lastpeer_len = 0;
-                            if (hd > 0) { coop_hh_chain_broken = true; }
-                        }
-                        if (hv.request_idr_keep) { coop_coord_request_peer_idr_keep(); }
-                        if (hl == 0 || !hv.accept) { coop_hh_cu_take++; break; }
-                        /* THE BLIND SPOT THAT MADE ppocjump MEANINGLESS. Catch-up consumes
-                         * panes through its own take, so without this the POC tracker skipped
-                         * every one of them and read the gap as a peer fault. */
-                        {
-                            coop_au_t cu_peer;
-                            if (coop_au_parse(coop_pane_buf, hl, &cu_peer)) {
-                                coop_hh_observe_peer(&cu_peer, hf);
-                            }
-                        }
-                        const unsigned hpoc = ++coop_hh_poc;
-                        size_t hn = coop_hh_build_catchup(mine.slice[0], mine.slice_len[0],
-                                                          coop_pane_buf, hl, hpoc,
-                                                          coop_vt_catch_buf,
-                                                          sizeof(coop_vt_catch_buf));
-                        if (hn == 0) { coop_hh_cu_build++; coop_hh_poc--; break; }
-                        if (coop_hh_lastpeer != NULL && hl <= coop_pane_cap) {
-                            memcpy(coop_hh_lastpeer, coop_pane_buf, hl);
-                            coop_hh_lastpeer_len = hl;
-                        }
-                        diag_feed(FEED_SITE_HH_CATCHUP, coop_vt_catch_buf, hn, flags);
-                        coop_vt_catchup++;
-                        hmade++;
-                    }
+                    (void) coop_hh_drain(mine.slice[0], mine.slice_len[0], COOP_VT_CATCHUP_MAX, COOP_VT_CATCHUP_KEEP, flags);
                 }
                 coop_seq_plan(&coop_hh_seq, mine_irap, &plan);
                 unsigned dropped = 0;
