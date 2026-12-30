@@ -89,6 +89,28 @@ index d14d57257049cddc76e63eb76a309d66c5c73683..d3f65a9a263aeba18f16d32f017e14fa
  }
  
  static void AudioDecoderThreadProc(void* context) {
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+index 4280963befac4e265be24081cc3b02c903fdef88..8019c6bcfbba47967070498a1b841f70375a8abe 100644
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -748,7 +748,7 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
+ 
+     // If there is no more data coming soon, send the packet now
+     if (!moreData && packetQueued) {
+-        err = enet_host_service(client, NULL, 0);
++        err = pollEnetHost(client);
+ 
+         // Wait until the packet is actually sent to provide backpressure on senders
+         if (flags & ENET_PACKET_FLAG_RELIABLE) {
+@@ -765,7 +765,7 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
+                 PltLockMutex(&enetMutex);
+ 
+                 // Try to send the packet again
+-                err = enet_host_service(client, NULL, 0);
++                err = pollEnetHost(client);
+             }
+ 
+             if (err >= 0 && peer->state == ENET_PEER_STATE_CONNECTED && !packetFreed && !isPacketSentWaitingForAck(enetPacket)) {
 diff --git a/src/InputStream.c b/src/InputStream.c
 index e61e2bee8bd9999a00a1da4cf1512db8faa22924..0819e4f2845da2b11be411537a87e7bcb6e1c245 100644
 --- a/src/InputStream.c
@@ -199,6 +221,18 @@ index e61e2bee8bd9999a00a1da4cf1512db8faa22924..0819e4f2845da2b11be411537a87e7bc
          // If it's a multi-controller packet we can do batching
          if (holder->packet.header.magic == multiControllerMagicLE) {
              PPACKET_HOLDER controllerBatchHolder;
+diff --git a/src/Limelight-internal.h b/src/Limelight-internal.h
+index dfd47582793730c61c82e5463c954072b6bfa353..3f63627fa170fb9c8637f4fe9fe4a1f035d6f6ca 100644
+--- a/src/Limelight-internal.h
++++ b/src/Limelight-internal.h
+@@ -102,6 +102,7 @@ extern uint32_t EncryptionFeaturesEnabled;
+ #define MAGIC_BYTE_FROM_AUDIO_CONFIG(x) ((x) & 0xFF)
+ 
+ int serviceEnetHost(ENetHost* client, ENetEvent* event, enet_uint32 timeoutMs);
++int pollEnetHost(ENetHost* client);
+ int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lingerTimeoutMs);
+ int extractVersionQuadFromString(const char* string, int* quad);
+ bool isReferenceFrameInvalidationSupportedByDecoder(void);
 diff --git a/src/Limelight.h b/src/Limelight.h
 index 3d8aded59b259f337d427693017bcb9262838ea5..bf59e6380bd3f8c690262aae61f0768a88feb697 100644
 --- a/src/Limelight.h
@@ -227,6 +261,65 @@ index 3d8aded59b259f337d427693017bcb9262838ea5..bf59e6380bd3f8c690262aae61f0768a
  // This function queues a vertical scroll event to the remote server.
  // The number of "clicks" is multiplied by WHEEL_DELTA (120) before
  // being sent to the PC.
+diff --git a/src/Misc.c b/src/Misc.c
+index 4988b125825e1371555aa6febe675fee3ea99ba4..8831f7953fbd6f5b22df515e795e24a6671d2038 100644
+--- a/src/Misc.c
++++ b/src/Misc.c
+@@ -2,12 +2,34 @@
+ 
+ #define ENET_INTERNAL_TIMEOUT_MS 100
+ 
++// enet_host_service() without waiting. A send that the OS refused only because it was short of buffers for a
++// moment is not a broken connection: ENet keeps the reliable commands and sends them again, and its own time-outs
++// still end a connection that stays down. enet/win32.c forgives the other passing errors (network or host down)
++// but not this one, so a single refused packet ended the whole stream (error 10055, 2026-12-30).
++static bool isPassingSendError(void) {
++#ifdef _WIN32
++    return LastSocketError() == WSAENOBUFS;
++#else
++    return LastSocketError() == ENOBUFS;
++#endif
++}
++
++int pollEnetHost(ENetHost* client) {
++    int ret = enet_host_service(client, NULL, 0);
++    if (ret < 0 && isPassingSendError()) {
++        SetLastSocketError(0);
++        ret = 0;
++    }
++    return ret;
++}
++
+ // This function wraps enet_host_service() and hides the fact that it must be called
+ // multiple times for retransmissions to work correctly. It is meant to be a drop-in
+ // replacement for enet_host_service(). It also handles cancellation of the connection
+ // attempt during the wait.
+ static int serviceEnetHostInternal(ENetHost* client, ENetEvent* event, enet_uint32 timeoutMs, bool ignoreInterrupts) {
+     int ret;
++    bool toldSendError = false;
+ 
+     // Clear the last socket error to ensure the caller doesn't read a stale error upon a
+     // failure in non-socket-related processing in enet_host_service()
+@@ -26,6 +48,19 @@ static int serviceEnetHostInternal(ENetHost* client, ENetEvent* event, enet_uint
+         }
+ 
+         ret = enet_host_service(client, event, selectedTimeout);
++        if (ret < 0 && isPassingSendError()) {
++            // Nothing was received either: the send comes first and the call returned there
++            if (!toldSendError) {
++                Limelog("The system is short of network buffers; trying again\n");
++                toldSendError = true;
++            }
++            SetLastSocketError(0);
++            ret = 0;
++            if (timeoutMs != 0) {
++                selectedTimeout = timeoutMs < 10 ? timeoutMs : 10;
++                PltSleepMs(selectedTimeout);
++            }
++        }
+         if (ret != 0 || timeoutMs == 0) {
+             break;
+         }
 diff --git a/src/PlatformCrypto.c b/src/PlatformCrypto.c
 index 817d9bbf14d37002b7d3e2ae843874bc83f629f7..0633c1b19f4d89f365aae0c1a104ce122c1f5550 100644
 --- a/src/PlatformCrypto.c
