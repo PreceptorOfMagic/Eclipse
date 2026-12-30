@@ -4268,6 +4268,11 @@ static unsigned pace_fed = 0;
 #define PACE_LOAD_RESUME 0.25f
 static bool pace_overloaded = false;
 static unsigned pace_overloads = 0;
+/* EVERY TIME LONGER. A decoder with room for our host's pictures but not for the extra ones looks idle as soon as those
+ * stop: going back to them at once made the partner's picture swing between smooth and choppy every second. 1 s after
+ * the first time, then 2, 4 ... 64 s. */
+#define PACE_OFF_MS 1000u
+static unsigned long pace_off_until = 0;
 
 static unsigned pace_limit_ms(void) {
     const unsigned limit = 1500u / (unsigned) (vdec_stream_target_fps > 0 ? vdec_stream_target_fps : 60);
@@ -4299,9 +4304,10 @@ static unsigned pace_due_in(bool *all) {
      * with our host's pictures, as they always did. */
     if (feed_load > PACE_LOAD_STOP && !pace_overloaded) {
         pace_overloaded = true;
+        pace_off_until = coop_mono_ms() + (PACE_OFF_MS << (pace_overloads < 6u ? pace_overloads : 6u));
         pace_overloads++;
     }
-    if (feed_load < PACE_LOAD_RESUME) { pace_overloaded = false; }
+    if (pace_overloaded && feed_load < PACE_LOAD_RESUME && coop_mono_ms() >= pace_off_until) { pace_overloaded = false; }
     if (pace_overloaded) { return PACE_IDLE; }
     const unsigned limit = pace_limit_ms();
     const unsigned long since = coop_mono_ms() - pace_ours_ms;
