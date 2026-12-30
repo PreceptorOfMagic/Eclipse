@@ -567,7 +567,7 @@ static unsigned char coop_vt_skip_tile[256u * 1024u];
 static unsigned char *coop_conv_buf = NULL;
 static size_t coop_conv_cap = 0;
 static unsigned coop_hh_converted = 0;
-#if TARGET_ANDROID
+#ifdef COOP_PC_DECODER
 /* A PEER IDR CONVERTED BESIDE OUR SLICE MUST STATE ITS REFERENCES THE WAY OUR SLICE DOES.
  * HEVC requires short_term_ref_pic_set_sps_flag to be the same in every slice of a picture. Our
  * NVENC slices point at the SPS's one set; the keepref conversion spells the same set out. FFmpeg
@@ -577,7 +577,13 @@ static unsigned coop_hh_converted = 0;
  * So when our slice points at the SPS set, the peer's converted slice does too. Anything else --
  * our slice spelling its set out, an SPS with more than one set -- keeps the keepref form.
  * Both layouts: the vertical one starts its peer column from the same conversion (its first peer
- * picture, measured 2026-10-21, after which that column was damaged for 30-60 s). */
+ * picture, measured 2026-10-21, after which that column was damaged for 30-60 s).
+ *
+ * EVERY PC DECODER, NOT ONLY THE SHIELD (2026-12-31). D3D11VA is told once per picture, from its first slice, how many
+ * bits of reference set to step over (wNumBitsForShortTermRPSInSlice), so the peer's differently stated slice was
+ * misread: its half kept OUR host's picture (side by side) or was damaged (stacked) from the start until the peer's host
+ * had repainted it, ~10 s, and longer for a peer whose screen stood still. Moving test pictures that look alike on
+ * both PCs had hidden it. */
 static unsigned coop_rps_sps = 0;
 static size_t coop_peer_idr_to_trail_sps(const coop_poc_params_t *our_params,
                                          const unsigned char *mine, size_t mine_len,
@@ -5008,10 +5014,8 @@ static int vdec_submit_picture(PDECODE_UNIT decodeUnit) {
                                  * (frame 2 == frame 1 in both tiles); with this RPS it decodes as
                                  * software does. It did NOT fix the peer pane on its own. */
                                 size_t cn = 0;
-#if TARGET_ANDROID
                                 cn = coop_peer_idr_to_trail_sps(&coop_vt_src, vt_mine, vt_mine_len,
                                                                 walkp, nal, nlen);
-#endif
                                 if (cn == 0) {
                                     cn = coop_slice_idr_to_trail_keepref(walkp, nal, nlen, 0,
                                                                          coop_conv_buf, coop_conv_cap);
@@ -5874,10 +5878,8 @@ static int vdec_submit_picture(PDECODE_UNIT decodeUnit) {
                      * conversion is counted by `converted` on [COOP-HH], the counter register §11
                      * measured when its keepref swap turned the TV BLACK on 2026-08-16. */
                     size_t cn = 0;
-#if TARGET_ANDROID
                     cn = coop_peer_idr_to_trail_sps(&coop_hh_src, mine.slice[0], mine.slice_len[0],
                                                     &coop_hh_peer_params, peer.slice[0], peer.slice_len[0]);
-#endif
                     if (cn == 0 && coop_conv_buf != NULL) {
                         cn = coop_slice_idr_to_trail_keepref(&coop_hh_peer_params, peer.slice[0],
                                                              peer.slice_len[0], 0,
