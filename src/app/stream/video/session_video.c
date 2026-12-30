@@ -1691,6 +1691,28 @@ static void diag_feed_fault_arm(void) {
 static void coop_trace_emit(SS4S_VideoFeedResult r, size_t len,
                             unsigned long enter, unsigned long exit);
 
+#ifdef COOP_PC_DECODER
+/* HOW BUSY THE DECODER KEEPS US: the share of the last half second spent handing it pictures. A decoder with room takes
+ * one in about a millisecond; one that is behind makes the call wait for a free surface. Written where pictures are fed,
+ * one thread at a time (pace_lock). */
+static Uint64 feed_load_since = 0, feed_load_busy = 0;
+static float feed_load = 0;
+
+static void feed_load_add(Uint64 begin, Uint64 end) {
+    const Uint64 second = SDL_GetPerformanceFrequency();
+    if (feed_load_since == 0 || begin < feed_load_since || begin - feed_load_since > 2 * second) {
+        feed_load_since = begin;
+        feed_load_busy = 0;
+    }
+    feed_load_busy += end - begin;
+    if (end - feed_load_since >= second / 2) {
+        feed_load = (float) feed_load_busy / (float) (end - feed_load_since);
+        feed_load_since = end;
+        feed_load_busy = 0;
+    }
+}
+#endif
+
 static SS4S_VideoFeedResult diag_feed(feed_site_t site, const unsigned char *buf, size_t len,
                                       SS4S_VideoFeedFlags flags) {
     /* FEED ENTRY AND EXIT, ON THE SAME MONOTONIC CLOCK AS EVERY OTHER STAMP IN THE TRACE.
@@ -1731,7 +1753,13 @@ static SS4S_VideoFeedResult diag_feed(feed_site_t site, const unsigned char *buf
         }
     }
 #endif
+#ifdef COOP_PC_DECODER
+    const Uint64 load_begin = SDL_GetPerformanceCounter();
+#endif
     SS4S_VideoFeedResult r = SS4S_PlayerVideoFeed(player, buf, len, flags);
+#ifdef COOP_PC_DECODER
+    feed_load_add(load_begin, SDL_GetPerformanceCounter());
+#endif
     if (tracing) { coop_trace_emit(r, len, fe, coop_trace_now_ms()); }
     if (diag_fail_every > 0 && site == diag_fail_site) {
         diag_fail_fired++;
@@ -4208,6 +4236,10 @@ static float pace_ours_gap = 0;            /* average time between our host's pi
 static unsigned pace_fed = 0;
 
 #define PACE_IDLE 0xFFFFFFFFu
+#define PACE_LOAD_STOP 0.60f
+#define PACE_LOAD_RESUME 0.25f
+static bool pace_overloaded = false;
+static unsigned pace_overloads = 0;
 
 static unsigned pace_limit_ms(void) {
     const unsigned limit = 1500u / (unsigned) (vdec_stream_target_fps > 0 ? vdec_stream_target_fps : 60);
@@ -4234,6 +4266,15 @@ static unsigned pace_due_in(bool *all) {
     if (!ready || pace_mine_len == 0 || pace_ours_ms == 0 || coop_pane_buf == NULL || coop_coord_queued() == 0) {
         return PACE_IDLE;
     }
+    /* A DECODER THAT CANNOT KEEP UP gets no pictures of its own from here: they made it fall further behind (HD 4600,
+     * 1080p: 4 and 10 new pictures a second for the two players instead of 15 and 29). Then the partner's panes go out
+     * with our host's pictures, as they always did. */
+    if (feed_load > PACE_LOAD_STOP && !pace_overloaded) {
+        pace_overloaded = true;
+        pace_overloads++;
+    }
+    if (feed_load < PACE_LOAD_RESUME) { pace_overloaded = false; }
+    if (pace_overloaded) { return PACE_IDLE; }
     const unsigned limit = pace_limit_ms();
     const unsigned long since = coop_mono_ms() - pace_ours_ms;
     /* The AVERAGE: a host at two thirds of the rate has single gaps on both sides of any limit, and then half of the
@@ -4289,7 +4330,9 @@ static void coop_pace_start(void) {
     pace_mine_len = 0;
     pace_ours_ms = 0;
     pace_ours_gap = 0;
-    pace_fed = 0;
+    pace_fed = pace_overloads = 0;
+    pace_overloaded = false;
+    feed_load = 0;
     SDL_AtomicSet(&pace_stop, 0);
     SDL_AtomicSet(&pace_ours_waiting, 0);
     /* Kept for the life of the app: a wake-up may still be on its way when a session ends. */
@@ -4308,7 +4351,8 @@ static void coop_pace_stop(void) {
     pthread_join(pace_thread, NULL);
     pace_live = false;
     if (diag_log != NULL) {
-        fprintf(diag_log, "[COOP-PACE] %u peer pictures fed on arrival, limit %u ms\n", pace_fed, pace_limit_ms());
+        fprintf(diag_log, "[COOP-PACE] %u peer pictures fed on arrival, limit %u ms, decoder overloaded %u times\n", pace_fed,
+                pace_limit_ms(), pace_overloads);
         fflush(diag_log);
     }
 }
