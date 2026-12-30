@@ -14,14 +14,35 @@ static const GUID IID_CHAIN = {0x310d36a0, 0xd2e7, 0x4c0a, {0xaa, 0x04, 0x6a, 0x
 static SDL_sem *refresh_asked = NULL;
 static SDL_atomic_t refresh_passed;
 static bool owed = false;               /* UI thread: the last picture was refused */
+static Uint32 owed_since = 0;
 static unsigned refused = 0;
+
+/* A GRAPHICS CHIP THAT IS BEHIND refuses most pictures, and drawing each of them again made it fall further behind
+ * (HD 4600, 1080p co-op: 9 new pictures a second instead of 23). There the next one of the stream is on its way
+ * anyway: draw again only when nothing has come for a while. Judged over the last COUNTED pictures. */
+#define COUNTED 64u
+#define NOTHING_CAME_MS 25u
+static SDL_atomic_t behind;
+static unsigned counted = 0, counted_refused = 0;
+
+static void count(bool was_refused) {
+    counted++;
+    counted_refused += was_refused ? 1u : 0u;
+    if (counted == COUNTED) {
+        SDL_AtomicSet(&behind, counted_refused * 3u > COUNTED ? 1 : 0);
+        counted = counted_refused = 0;
+    }
+}
 
 /* Waits for the compositor off the UI thread, which has the controllers to read. */
 static int SDLCALL refresh_main(void *arg) {
     (void) arg;
     for (;;) {
         SDL_SemWait(refresh_asked);
-        if (FAILED(DwmFlush())) {
+        while (SDL_SemTryWait(refresh_asked) == 0) {}
+        if (SDL_AtomicGet(&behind)) {
+            SDL_Delay(NOTHING_CAME_MS);
+        } else if (FAILED(DwmFlush())) {
             SDL_Delay(8);
         }
         SDL_AtomicSet(&refresh_passed, 1);
@@ -88,6 +109,8 @@ void present_guard_present(SDL_Renderer *renderer) {
     SDL_RenderPresent(renderer);
     /* Only a picture that Windows took is counted. */
     owed = known && SUCCEEDED(IDXGISwapChain_GetLastPresentCount(chain, &after)) && after == before && ask_for_refresh();
+    count(owed);
+    owed_since = SDL_GetTicks();
     if (owed) {
         refused++;
     }
@@ -97,7 +120,8 @@ void present_guard_present(SDL_Renderer *renderer) {
 }
 
 bool present_guard_due(void) {
-    if (!owed || !SDL_AtomicGet(&refresh_passed)) {
+    if (!owed || !SDL_AtomicGet(&refresh_passed) ||
+        (SDL_AtomicGet(&behind) && !SDL_TICKS_PASSED(SDL_GetTicks(), owed_since + NOTHING_CAME_MS))) {
         return false;
     }
     owed = false;
