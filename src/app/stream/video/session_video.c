@@ -4057,6 +4057,9 @@ static void coop_emit_rate(FILE *diag_log) {
 static unsigned coop_vt_drain(const unsigned char *mine, size_t mine_len, unsigned max, unsigned keep,
                               SS4S_VideoFeedFlags flags) {
     unsigned made = 0;
+#ifdef COOP_PC_DECODER
+    flags &= ~SS4S_VIDEO_FEED_DATA_REPEAT;
+#endif
     while (made < max &&
            coop_coord_queued() > keep) {
         coop_seq_plan_t cp;
@@ -4114,6 +4117,9 @@ static unsigned coop_vt_drain(const unsigned char *mine, size_t mine_len, unsign
 static unsigned coop_hh_drain(const unsigned char *mine, size_t mine_len, unsigned max, unsigned keep,
                               SS4S_VideoFeedFlags flags) {
     unsigned hmade = 0;
+#ifdef COOP_PC_DECODER
+    flags &= ~SS4S_VIDEO_FEED_DATA_REPEAT;
+#endif
     while (hmade < max &&
            coop_coord_queued() > keep) {
         coop_seq_plan_t hp;
@@ -4424,6 +4430,14 @@ static int vdec_submit_picture(PDECODE_UNIT decodeUnit) {
     if (decodeUnit->frameType == FRAME_TYPE_IDR) {
         flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
     }
+#ifdef COOP_PC_DECODER
+    /* A host whose screen stands still sends its last picture again a few times a second, with processing time 0. Only
+     * from a host that gives the time at all. A co-op picture with something new of the partner's loses the mark. */
+    if (vdec_stream_info.has_host_latency && decodeUnit->frameHostProcessingLatency == 0 &&
+        decodeUnit->frameType != FRAME_TYPE_IDR) {
+        flags |= SS4S_VIDEO_FEED_DATA_REPEAT;
+    }
+#endif
     /* Gated capture of the exact bitstream the host sends, so it can be analysed
      * with tests/coop/hevc_stitch.py (slices per picture, boundary, parameter
      * sets). This is how we verify Apollo really emits the 2 rectangular slices
@@ -4689,6 +4703,9 @@ static int vdec_submit_picture(PDECODE_UNIT decodeUnit) {
             /* FRESH, not "we managed to fill the column" -- counting vt_have_peer here would
              * score a repeat as a delivered pane and hide the gap all over again. */
             coop_trace_arm(vt_fresh ? COOP_TRACE_FRESH : COOP_TRACE_HELD, vt_fresh);
+#ifdef COOP_PC_DECODER
+            if (vt_have_peer && !vt_conceal) { flags &= ~SS4S_VIDEO_FEED_DATA_REPEAT; }
+#endif
             if (vt_fresh) { coop_vt_peer_used++; } else { coop_vt_peer_missing++; }
 
             /* PANE SIZE PER PICTURE, ours beside the peer's, for a run of consecutive
@@ -5874,6 +5891,9 @@ static int vdec_submit_picture(PDECODE_UNIT decodeUnit) {
                     }
                     hh_paired = true;
                     hh_fresh_peer = true;            /* the peer pane CHANGED on this composite */
+#ifdef COOP_PC_DECODER
+                    flags &= ~SS4S_VIDEO_FEED_DATA_REPEAT;
+#endif
                     coop_hh_tiled_ok = coop_hh_tiles;   /* only this path emits tiles */
                     /* Bootstrap means a paired *IRAP*, and the anchor is the first pane
                      * afterwards rather than the keyframe -- both rules, and the evidence

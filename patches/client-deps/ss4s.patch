@@ -177,6 +177,19 @@ index 0000000000000000000000000000000000000000..1480852e9617121f8acce87f81cdb292
 +
 +    void *context;
 +} SS4S_HostRender;
+diff --git a/include/ss4s/video.h b/include/ss4s/video.h
+index 6049d70d74906e756a0bd9d77c4cd5414fd1f8a7..0a7eefa9b72b215e95dea61f0295ade0a08568cc 100644
+--- a/include/ss4s/video.h
++++ b/include/ss4s/video.h
+@@ -35,6 +35,8 @@ typedef enum SS4S_VideoFeedFlags {
+     SS4S_VIDEO_FEED_DATA_FRAME_START = 1 << 0,
+     SS4S_VIDEO_FEED_DATA_FRAME_END = 1 << 1,
+     SS4S_VIDEO_FEED_DATA_KEYFRAME = 1 << 2,
++    /** The host only repeated its last picture: decode it, but it shows nothing new. A module may ignore this. */
++    SS4S_VIDEO_FEED_DATA_REPEAT = 1 << 3,
+ } SS4S_VideoFeedFlags;
+ 
+ typedef struct SS4S_VideoInfo {
 diff --git a/modules/CMakeLists.txt b/modules/CMakeLists.txt
 index 835f47d2384f1b31dd53c20c2e74bb300eede2cb..c8229b1350dddbba78fa9ecf217444c9ae75edb5 100644
 --- a/modules/CMakeLists.txt
@@ -1158,7 +1171,7 @@ index 0000000000000000000000000000000000000000..3ebcf36001cdfaa850f2397a1b0975b4
 +}
 diff --git a/modules/ffmpeg/CMakeLists.txt b/modules/ffmpeg/CMakeLists.txt
 new file mode 100644
-index 0000000000000000000000000000000000000000..c9b2b760ecf9273fa2fb2f7abf57f9fa45139ab9
+index 0000000000000000000000000000000000000000..76989c0799534a18df2b30a205c93ca4bed082e2
 --- /dev/null
 +++ b/modules/ffmpeg/CMakeLists.txt
 @@ -0,0 +1,60 @@
@@ -1224,10 +1237,10 @@ index 0000000000000000000000000000000000000000..c9b2b760ecf9273fa2fb2f7abf57f9fa
 +endif ()
 diff --git a/modules/ffmpeg/ffmpegvid.c b/modules/ffmpeg/ffmpegvid.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df59719f89e80
+index 0000000000000000000000000000000000000000..83aaf0b954c9de3b55bd56a99a9bff3307828f28
 --- /dev/null
 +++ b/modules/ffmpeg/ffmpegvid.c
-@@ -0,0 +1,2471 @@
+@@ -0,0 +1,2493 @@
 +/*
 + * SS4S video module: FFmpeg decode + SDL presentation, for desktop platforms.
 + *
@@ -1323,6 +1336,11 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +
 +static bool host_pending(void *context);
 +
++typedef struct SS4S_VideoInstance SS4S_VideoInstance;
++static void picture_ready(SS4S_VideoInstance *instance);
++
++#define REPEAT_WAIT_MS 25
++
 +static bool host_draw(void *context);
 +
 +/* The hint must never expose an object whose lifetime is tied to one stream. The app reads
@@ -1376,6 +1394,13 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    SDL_mutex *lock;
 +    AVFrame *shared;    /* latest decoded frame, handed to the app's thread under `lock` */
 +    bool has_new;
++    /* A REPEATED PICTURE WAITS A MOMENT FOR SOMETHING NEW. A screen refresh shows one picture, so a repeat that is drawn
++     * at once takes the refresh from a new one a few ms behind it: in co-op with one player's screen still, the other
++     * player saw 48 of their 60 pictures a second (measured 2026-12-31), and in a menu a button press showed a refresh
++     * later. has_new counts for the app only from repeat_until on; the next picture that is no repeat goes first. */
++    bool repeat;                /* under `lock`: the waiting picture is only a repeat */
++    Uint32 repeat_until;
++    bool feeding_repeat;        /* stream thread */
 +
 +    SDL_Renderer *renderer;
 +    SDL_Texture *texture;
@@ -2694,7 +2719,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    inst->gpu_ready = index;
 +    inst->gpu_stream_w = frame->width;
 +    inst->gpu_stream_h = frame->height;
-+    inst->has_new = true;
++    picture_ready(inst);
 +    SDL_UnlockMutex(inst->lock);
 +    if (first) {
 +        LibContext->Log(SS4S_LogLevelInfo, "FFmpeg",
@@ -3032,7 +3057,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +    bool pending = proxy->retired_head != NULL;
 +    if (inst != NULL) {
 +        SDL_LockMutex(inst->lock);
-+        pending = pending || inst->has_new;
++        pending = pending || (inst->has_new && (!inst->repeat || SDL_TICKS_PASSED(SDL_GetTicks(), inst->repeat_until)));
 +        SDL_UnlockMutex(inst->lock);
 +    }
 +    SDL_UnlockMutex(proxy->lock);
@@ -3392,6 +3417,15 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +}
 +#endif
 +
++/* With `lock` held: a picture is ready. A repeat behind a new one that was not drawn yet carries that one's news. */
++static void picture_ready(SS4S_VideoInstance *instance) {
++    instance->repeat = instance->feeding_repeat && (!instance->has_new || instance->repeat);
++    if (instance->repeat) {
++        instance->repeat_until = SDL_GetTicks() + REPEAT_WAIT_MS;
++    }
++    instance->has_new = true;
++}
++
 +static SS4S_VideoFeedResult Feed(SS4S_VideoInstance *instance, const unsigned char *data, size_t size,
 +                                 SS4S_VideoFeedFlags flags) {
 +    if (instance == NULL || instance->codec_ctx == NULL) {
@@ -3423,6 +3457,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +     * native FFmpeg path sets this exact flag; dropping it here made an SS4S keyframe
 +     * indistinguishable from an ordinary packet to decoder integrations that consult it. */
 +    instance->packet->flags = (flags & SS4S_VIDEO_FEED_DATA_KEYFRAME) != 0 ? AV_PKT_FLAG_KEY : 0;
++    instance->feeding_repeat = (flags & SS4S_VIDEO_FEED_DATA_REPEAT) != 0;
 +    SDL_LockMutex(instance->lock);
 +    instance->fed++;
 +    SDL_UnlockMutex(instance->lock);
@@ -3505,7 +3540,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        int ref_err = av_frame_ref(instance->shared, presented);
 +        if (ref_err >= 0) {
 +            instance->gpu_ready = -1;   /* this one is newer than any left on the GPU */
-+            instance->has_new = true;
++            picture_ready(instance);
 +            instance->decoded++;
 +        }
 +        SDL_UnlockMutex(instance->lock);
@@ -3537,7 +3572,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +            ref_err = av_frame_ref(instance->shared, presented);
 +        }
 +        if (ref_err >= 0) {
-+            instance->has_new = true;
++            picture_ready(instance);
 +            instance->decoded++;
 +        }
 +        SDL_UnlockMutex(instance->lock);
@@ -3554,7 +3589,7 @@ index 0000000000000000000000000000000000000000..ad3f0185aa697b0877797f7ff39df597
 +        SDL_LockMutex(instance->lock);
 +        av_frame_unref(instance->shared);
 +        av_frame_move_ref(instance->shared, instance->frame);
-+        instance->has_new = true;
++        picture_ready(instance);
 +        instance->decoded++;
 +        SDL_UnlockMutex(instance->lock);
 +        if (stats_open) {
