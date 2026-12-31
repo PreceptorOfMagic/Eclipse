@@ -144,6 +144,7 @@ function Get-VerifiedDownload([string]$Uri, [string]$ExpectedSha256, [string]$De
 
 $Packages = @(
     'git',
+    'patch',
     'mingw-w64-x86_64-binutils',
     'mingw-w64-x86_64-ca-certificates',
     'mingw-w64-x86_64-cmake',
@@ -281,6 +282,7 @@ $SdlArchiveMsys = Quote-Bash (Convert-ToMsysPath $SdlArchive)
 $SdlPatchMsys = Quote-Bash (Convert-ToMsysPath (Join-Path $ProjectRoot 'patches\windows\sdl2-newest-picture.patch'))
 $SdlFlags = Quote-Bash ("-DCMAKE_C_FLAGS=-ffile-prefix-map=$SdlWorkMsysPath=/sdl2 -ffile-prefix-map=$($SdlWork.Replace('\', '/'))=/sdl2")
 Invoke-Mingw @"
+set -e
 cd $SdlWorkMsys
 tar xzf $SdlArchiveMsys
 patch -p1 --fuzz=0 -d SDL2-$SdlVersion < $SdlPatchMsys

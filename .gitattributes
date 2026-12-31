@@ -3,3 +3,4 @@
 patches/client-deps/*.patch text eol=lf
 deploy/android/gradlew text eol=lf
 *.bat   text eol=crlf
+patches/windows/*.patch text eol=lf
