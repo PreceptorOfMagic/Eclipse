@@ -57,6 +57,11 @@ $MaterialIconsRevision = '27e9ef1dbeedc13d682fece4a58e1eda4cb0961a'
 $MaterialIconsLicenseSha256 = '58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd'
 $MaterialIconsLicenseUrl = "https://raw.githubusercontent.com/google/material-design-icons/$MaterialIconsRevision/LICENSE"
 $DownloadDir = Join-Path $BuildDir 'downloads'
+# SDL2 is built here, not taken from MSYS2: patches/windows/sdl2-newest-picture.patch. The same source as the Flatpak's.
+$SdlVersion = '2.32.10'
+$SdlSha256 = '5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165'
+$SdlUrl = "https://github.com/libsdl-org/SDL/releases/download/release-$SdlVersion/SDL2-$SdlVersion.tar.gz"
+$SdlArchive = Join-Path $DownloadDir "SDL2-$SdlVersion.tar.gz"
 $ControllerDbSource = Join-Path $DownloadDir "gamecontrollerdb-$ControllerDbRevision.txt"
 $ControllerDbLicenseSource = Join-Path $DownloadDir "SDL_GameControllerDB-LICENSE-$ControllerDbRevision.txt"
 $MaterialIconsLicenseSource = Join-Path $DownloadDir "Material-Icons-LICENSE-$MaterialIconsRevision.txt"
@@ -265,6 +270,26 @@ foreach ($installPart in @('bin', 'lib')) {
     }
 }
 
+# The patched SDL2 goes into the package before the import closure below looks for it in MSYS2.
+Get-VerifiedDownload $SdlUrl $SdlSha256 $SdlArchive 'SDL2 source'
+$SdlWork = Join-Path $BuildDir 'sdl2'
+if (Test-Path $SdlWork) { Remove-Item -Recurse -Force $SdlWork }
+New-Item -ItemType Directory -Force -Path $SdlWork | Out-Null
+$SdlWorkMsysPath = Convert-ToMsysPath $SdlWork
+$SdlWorkMsys = Quote-Bash $SdlWorkMsysPath
+$SdlArchiveMsys = Quote-Bash (Convert-ToMsysPath $SdlArchive)
+$SdlPatchMsys = Quote-Bash (Convert-ToMsysPath (Join-Path $ProjectRoot 'patches\windows\sdl2-newest-picture.patch'))
+$SdlFlags = Quote-Bash ("-DCMAKE_C_FLAGS=-ffile-prefix-map=$SdlWorkMsysPath=/sdl2 -ffile-prefix-map=$($SdlWork.Replace('\', '/'))=/sdl2")
+Invoke-Mingw @"
+cd $SdlWorkMsys
+tar xzf $SdlArchiveMsys
+patch -p1 --fuzz=0 -d SDL2-$SdlVersion < $SdlPatchMsys
+cmake -S SDL2-$SdlVersion -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF $SdlFlags
+cmake --build build $BuildParallelArguments
+strip build/SDL2.dll
+"@
+Copy-Item -Force (Join-Path $SdlWork 'build\SDL2.dll') (Join-Path $PackageDir 'SDL2.dll')
+
 $InstalledShare = Join-Path $StageDir 'share'
 if (Test-Path $InstalledShare) {
     $PackageShare = Join-Path $PackageDir 'share'
@@ -283,6 +308,7 @@ Copy-Item -Force (Join-Path $ProjectRoot 'COPYRIGHT') (Join-Path $PackageDir 'CO
 Copy-Item -Force (Join-Path $ProjectRoot 'ACKNOWLEDGEMENTS.md') (Join-Path $PackageDir 'ACKNOWLEDGEMENTS.md')
 Copy-Item -Force $ControllerDbLicenseSource (Join-Path $ExternalLicenseDir 'SDL_GameControllerDB-LICENSE.txt')
 Copy-Item -Force $MaterialIconsLicenseSource (Join-Path $ExternalLicenseDir 'Material-Icons-Apache-2.0.txt')
+Copy-Item -Force (Join-Path $SdlWork "SDL2-$SdlVersion\LICENSE.txt") (Join-Path $ExternalLicenseDir 'SDL2-LICENSE.txt')
 
 $ProjectNoticeSpecs = @(
     @{ Name = 'SDL2 embedded component notices';
@@ -648,6 +674,12 @@ $NoticeLines += @(
     '  Licence: licenses/source/Moonlight-Qt-GPL-3.0.txt'
     '- Moonlight Common C Reed-Solomon implementation'
     '  Notice: licenses/source/Moonlight-Common-C-Reed-Solomon-BSD.txt'
+    ''
+    'LIBRARY BUILT FROM MODIFIED SOURCE'
+    "- SDL $SdlVersion (SDL2.dll), modified for Eclipse: three picture buffers in the Direct3D 11 renderer"
+    "  Source: $SdlUrl"
+    '  Change: patches/windows/sdl2-newest-picture.patch in the Eclipse source'
+    '  Licence: licenses/external/SDL2-LICENSE.txt'
     ''
     'EXTERNAL DATA AND EMBEDDED ASSETS'
     "- SDL_GameControllerDB at revision $ControllerDbRevision"

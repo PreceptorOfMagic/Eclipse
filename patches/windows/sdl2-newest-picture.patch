@@ -1,0 +1,24 @@
+--- a/src/render/direct3d11/SDL_render_d3d11.c
++++ b/src/render/direct3d11/SDL_render_d3d11.c
+@@ -526,7 +526,9 @@
+     /* Ensure that DXGI does not queue more than one frame at a time. This both reduces latency and
+      * ensures that the application will only render after each VSync, minimizing power consumption.
+      */
+-    result = IDXGIDevice1_SetMaximumFrameLatency(dxgiDevice, 1);
++    /* Eclipse: 2 together with the three buffers below. With 1, a picture that comes just before a screen refresh is
++     * refused as long as the one before it has not left the queue: every second picture, for minutes. */
++    result = IDXGIDevice1_SetMaximumFrameLatency(dxgiDevice, 2);
+     if (FAILED(result)) {
+         WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGIDevice1::SetMaximumFrameLatency"), result);
+         goto done;
+@@ -756,7 +758,9 @@
+     swapChainDesc.SampleDesc.Count = 1; /* Don't use multi-sampling. */
+     swapChainDesc.SampleDesc.Quality = 0;
+     swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+-    swapChainDesc.BufferCount = 2; /* Use double-buffering to minimize latency. */
++    /* Eclipse: three buffers. Without vsync the newest picture then replaces the waiting one. Two buffers and a frame
++     * latency above 1 would queue them instead: 17 ms of delay for each step (measured 2026-12-31). */
++    swapChainDesc.BufferCount = 3;
+ #if SDL_WINAPI_FAMILY_PHONE
+     swapChainDesc.Scaling = DXGI_SCALING_STRETCH;        /* On phone, only stretch and aspect-ratio stretch scaling are allowed. */
+     swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD; /* On phone, no swap effects are supported. */
