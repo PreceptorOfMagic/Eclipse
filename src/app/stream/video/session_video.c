@@ -4278,15 +4278,18 @@ static bool pace_stacked = false;
 static unsigned long pace_ours_ms = 0;
 static float pace_ours_gap = 0;            /* average time between our host's pictures, ms */
 static bool pace_ours_slow = false;        /* with a margin between on and off: one late picture must not switch it */
-#define PACE_SLOW_ON 1.25f
-#define PACE_SLOW_OFF 1.10f
+#define PACE_SLOW_ON 1.18f
+#define PACE_SLOW_OFF 1.08f
 /* THE RESERVE at full rate. One pane left over after our picture took its own is 17 ms of delay for the partner at 60 fps,
- * and it is also what a wobble in the network is absorbed with. Two or more are never needed. One is given up when it was
- * there for PACE_SPARE pictures in a row; when our picture then finds no pane soon after, it was needed, and the next
- * attempt waits twice as long. */
-#define PACE_SPARE 30u
-#define PACE_SPARE_MAX 3600u
-static unsigned pace_spare_run = 0, pace_spare_need = PACE_SPARE, pace_since_trim = 0;
+ * and it is also what a wobble is absorbed with. The hosts' clocks drift, so now and then both pictures arrive at the
+ * same moment for half a minute, sometimes one first and sometimes the other: without a reserve that was 8-14 hitches a
+ * second for the partner. One pane is given up when it was left over after PACE_SPARE pictures in a row; when our
+ * picture then finds none soon after, it was needed, and the next attempt waits four times as long. A second one goes
+ * after a few pictures. */
+#define PACE_SPARE 60u
+#define PACE_SPARE_MAX 4000u
+#define PACE_SECOND 4u
+static unsigned pace_spare_run = 0, pace_second_run = 0, pace_spare_need = PACE_SPARE, pace_since_trim = 0;
 static bool pace_trim = false;
 static unsigned pace_trims = 0;
 static unsigned pace_fed = 0;
@@ -4356,18 +4359,22 @@ static void pace_after_ours(unsigned before) {
     pace_since_trim++;
     if (before == 0) {
         if (pace_trims > 0 && pace_since_trim < 120u && pace_spare_need < PACE_SPARE_MAX) {
-            pace_spare_need *= 2u;
+            pace_spare_need *= 4u;
             pace_since_trim = 120u;         /* counted once per attempt */
         }
-        pace_spare_run = 0;
+        pace_spare_run = pace_second_run = 0;
         return;
     }
     pace_spare_run = left > 0 ? pace_spare_run + 1u : 0u;
-    if (left >= 2u || pace_spare_run >= pace_spare_need) {
+    pace_second_run = left > 1 ? pace_second_run + 1u : 0u;
+    if (pace_second_run >= PACE_SECOND) {
+        pace_trim = true;
+        pace_second_run = 0;
+    } else if (pace_spare_run >= pace_spare_need) {
         pace_trim = true;
         pace_trims++;
         pace_spare_run = 0;
-        if (left < 2u) { pace_since_trim = 0; }
+        pace_since_trim = 0;
     }
 }
 
@@ -4414,7 +4421,7 @@ static void coop_pace_start(void) {
     pace_ours_ms = 0;
     pace_ours_gap = 0;
     pace_ours_slow = pace_trim = false;
-    pace_spare_run = pace_trims = pace_since_trim = 0;
+    pace_spare_run = pace_second_run = pace_trims = pace_since_trim = 0;
     pace_spare_need = PACE_SPARE;
     pace_fed = pace_overloads = 0;
     pace_overloaded = false;

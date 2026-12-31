@@ -15,7 +15,6 @@ static SDL_sem *refresh_asked = NULL;
 static SDL_atomic_t refresh_passed;
 static bool owed = false;               /* UI thread: the last picture was refused */
 static Uint32 owed_since = 0;
-static bool again = false;               /* UI thread: the present that follows is a repeat of ours */
 static unsigned refused = 0;
 
 /* A GRAPHICS CHIP THAT IS BEHIND refuses most pictures, and drawing each of them again made it fall further behind
@@ -24,25 +23,6 @@ static unsigned refused = 0;
 #define COUNTED 64u
 #define NOTHING_CAME_MS 25u
 static SDL_atomic_t behind;
-
-/* IN MOTION THE NEXT PICTURE REPLACES A REFUSED ONE. Drawing the refused one again takes the refresh its successor needs,
- * which is refused in turn, and so on: smooth, but every picture a refresh late for as long as the motion lasts. So while
- * pictures come regularly, one is drawn again only when its successor is overdue. */
-static Uint32 last_picture = 0;
-static float picture_gap = 100.0f;      /* average, ms */
-
-static void note_picture(Uint32 now) {
-    const Uint32 gap = now - last_picture;
-    picture_gap += ((float) (gap < 100u ? gap : 100u) - picture_gap) / 4.0f;
-    last_picture = now;
-}
-
-static Uint32 successor_ms(void) {
-    if (SDL_AtomicGet(&behind)) { return NOTHING_CAME_MS; }
-    if (picture_gap >= (float) NOTHING_CAME_MS) { return 0; }       /* a still screen: nothing is on its way */
-    const Uint32 wait = (Uint32) (picture_gap * 1.5f) + 1u;
-    return wait < NOTHING_CAME_MS ? wait : NOTHING_CAME_MS;
-}
 static unsigned counted = 0, counted_refused = 0;
 
 static void count(bool was_refused) {
@@ -131,11 +111,6 @@ void present_guard_present(SDL_Renderer *renderer) {
     owed = known && SUCCEEDED(IDXGISwapChain_GetLastPresentCount(chain, &after)) && after == before && ask_for_refresh();
     count(owed);
     owed_since = SDL_GetTicks();
-    if (again) {
-        again = false;      /* the same picture once more says nothing about the pace */
-    } else {
-        note_picture(owed_since);
-    }
     if (owed) {
         refused++;
     }
@@ -145,11 +120,11 @@ void present_guard_present(SDL_Renderer *renderer) {
 }
 
 bool present_guard_due(void) {
-    if (!owed || !SDL_AtomicGet(&refresh_passed) || !SDL_TICKS_PASSED(SDL_GetTicks(), owed_since + successor_ms())) {
+    if (!owed || !SDL_AtomicGet(&refresh_passed) ||
+        (SDL_AtomicGet(&behind) && !SDL_TICKS_PASSED(SDL_GetTicks(), owed_since + NOTHING_CAME_MS))) {
         return false;
     }
     owed = false;
-    again = true;
     return true;
 }
 

@@ -56,9 +56,6 @@ bool coop_coord_connected(void);
  * video. Clear it before stopping the owned renderer. coord_stop joins any in-flight call. */
 void coop_coord_set_wakeup(void (*wake)(void));
 
-/** Milliseconds since the oldest queued peer picture arrived; 0 when none waits. */
-unsigned long coop_coord_oldest_age_ms(void);
-
 /**
  * Copy the most recent secondary access unit into @p out.
  * Returns its length, or 0 if none is available or it has already been consumed.
