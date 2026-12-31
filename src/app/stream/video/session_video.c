@@ -4253,9 +4253,11 @@ static unsigned coop_hh_drain(const unsigned char *mine, size_t mine_len, unsign
  * back: 65 ms of waiting on average and 190 at worst at 60 fps against a default Umbra, and still 40 ms against a
  * host with a high floor (measured 2026-12-30). Each host has to be its own monitor, whatever the other one does.
  *
- * This thread feeds a waiting pane as a catch-up picture: at once while our host is slower than the stream's rate, and
- * otherwise as soon as a pane has waited one and a half picture times. Two hosts at full rate never get
- * there -- our next picture takes the pane first -- so they are joined one to one as before, without extra pictures.
+ * This thread feeds a waiting pane as a catch-up picture at once while our host is slower than the stream's rate or
+ * has stopped. TWO HOSTS AT FULL RATE ARE JOINED ONE TO ONE, WITHOUT EXTRA PICTURES (see pace_after_ours): each extra
+ * one takes a screen refresh from a joined one. Until 2026-12-31 a pane that had waited 25 ms was fed here at full
+ * rate, too. That emptied the queue, the next small wobble left our picture without a pane, and that pane was fed
+ * alone again: 470-590 extra pictures in 20 s in some sessions, 11-14 hitches a second for both players.
  *
  * PC decoders only: every picture of ours that finds no pane left is one more to decode, which a TV near its
  * decoder's limit may not have room for.
@@ -4275,6 +4277,18 @@ static size_t pace_mine_len = 0;
 static bool pace_stacked = false;
 static unsigned long pace_ours_ms = 0;
 static float pace_ours_gap = 0;            /* average time between our host's pictures, ms */
+static bool pace_ours_slow = false;        /* with a margin between on and off: one late picture must not switch it */
+#define PACE_SLOW_ON 1.25f
+#define PACE_SLOW_OFF 1.10f
+/* THE RESERVE at full rate. One pane left over after our picture took its own is 17 ms of delay for the partner at 60 fps,
+ * and it is also what a wobble in the network is absorbed with. Two or more are never needed. One is given up when it was
+ * there for PACE_SPARE pictures in a row; when our picture then finds no pane soon after, it was needed, and the next
+ * attempt waits twice as long. */
+#define PACE_SPARE 30u
+#define PACE_SPARE_MAX 3600u
+static unsigned pace_spare_run = 0, pace_spare_need = PACE_SPARE, pace_since_trim = 0;
+static bool pace_trim = false;
+static unsigned pace_trims = 0;
 static unsigned pace_fed = 0;
 
 #define PACE_IDLE 0xFFFFFFFFu
@@ -4327,14 +4341,34 @@ static unsigned pace_due_in(bool *all) {
     const unsigned long since = coop_mono_ms() - pace_ours_ms;
     /* The AVERAGE: a host at two thirds of the rate has single gaps on both sides of any limit, and then half of the
      * partner's pictures waited (8 ms on average, 25 at worst, against a host sending 40 of 60). */
-    if (pace_ours_gap > 1.15f * 1000.0f / (float) vdec_stream_target_fps || since >= limit) {
+    if (pace_ours_slow || since >= limit) {
         *all = true;
         return 0;
     }
-    const unsigned long age = coop_coord_oldest_age_ms();
-    if (age >= limit) { return 0; }
-    const unsigned long longest = since > age ? since : age;
-    return (unsigned) (limit - longest);
+    if (pace_trim) { return 0; }
+    return (unsigned) (limit - since);
+}
+
+/* With pace_lock held, after our host's picture took its pane. @p before: panes that were waiting for it. */
+static void pace_after_ours(unsigned before) {
+    const unsigned left = coop_coord_queued();
+    pace_trim = false;
+    pace_since_trim++;
+    if (before == 0) {
+        if (pace_trims > 0 && pace_since_trim < 120u && pace_spare_need < PACE_SPARE_MAX) {
+            pace_spare_need *= 2u;
+            pace_since_trim = 120u;         /* counted once per attempt */
+        }
+        pace_spare_run = 0;
+        return;
+    }
+    pace_spare_run = left > 0 ? pace_spare_run + 1u : 0u;
+    if (left >= 2u || pace_spare_run >= pace_spare_need) {
+        pace_trim = true;
+        pace_trims++;
+        pace_spare_run = 0;
+        if (left < 2u) { pace_since_trim = 0; }
+    }
 }
 
 static void *pace_run(void *arg) {
@@ -4361,6 +4395,7 @@ static void *pace_run(void *arg) {
             const unsigned fed = pace_stacked ? coop_hh_drain(pace_mine, pace_mine_len, 1u, 0, flags)
                                               : coop_vt_drain(pace_mine, pace_mine_len, 1u, 0, flags);
             pace_fed += fed;
+            pace_trim = false;
             if (fed == 0) {
                 wait = PACE_IDLE;       /* a keyframe or a hole: our next picture deals with it */
                 break;
@@ -4378,6 +4413,9 @@ static void coop_pace_start(void) {
     pace_mine_len = 0;
     pace_ours_ms = 0;
     pace_ours_gap = 0;
+    pace_ours_slow = pace_trim = false;
+    pace_spare_run = pace_trims = pace_since_trim = 0;
+    pace_spare_need = PACE_SPARE;
     pace_fed = pace_overloads = 0;
     pace_overloaded = false;
     feed_load = 0;
@@ -4403,8 +4441,8 @@ static void coop_pace_stop(void) {
     pace_live = false;
     feed_gate = false;
     if (diag_log != NULL) {
-        fprintf(diag_log, "[COOP-PACE] %u peer pictures fed on arrival, limit %u ms, decoder overloaded %u times\n", pace_fed,
-                pace_limit_ms(), pace_overloads);
+        fprintf(diag_log, "[COOP-PACE] %u peer pictures fed on arrival, limit %u ms, decoder overloaded %u times, reserve given up %u times (now after %u)\n", pace_fed,
+                pace_limit_ms(), pace_overloads, pace_trims, pace_spare_need);
         fflush(diag_log);
     }
 }
@@ -4422,11 +4460,18 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         if (pace_ours_ms != 0) {
             /* Capped, so that a host coming out of a still screen counts as fast again within a few pictures. */
             const float cap = 3000.0f / (float) vdec_stream_target_fps, gap = (float) (now - pace_ours_ms);
-            pace_ours_gap += ((gap < cap ? gap : cap) - pace_ours_gap) / 8.0f;
+            pace_ours_gap += ((gap < cap ? gap : cap) - pace_ours_gap) / 16.0f;
+            const float full = 1000.0f / (float) vdec_stream_target_fps;
+            if (pace_ours_gap > PACE_SLOW_ON * full) { pace_ours_slow = true; }
+            if (pace_ours_gap < PACE_SLOW_OFF * full) { pace_ours_slow = false; }
         }
         pace_ours_ms = now;
+        const unsigned before = coop_coord_queued();
         const int result = vdec_submit_picture(decodeUnit);
+        pace_after_ours(before);
+        const bool trim = pace_trim;
         pthread_mutex_unlock(&pace_lock);
+        if (trim) { pace_wake(); }
         return result;
     }
 #endif
